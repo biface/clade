@@ -7,6 +7,9 @@
 #   - Root deletion makes children new roots.
 #   - QuerySet.delete() produces the same result as instance.delete().
 #   - ADOPT.deconstruct() returns the expected dotted path (migrations).
+#   - A multi-parent batch (QuerySet.delete() over nodes with different
+#     parents, or over a node and its descendant) sends each child under
+#     its own nearest surviving ancestor (#108).
 #
 # Reference tree (AdoptNode):
 #     A (root)
@@ -16,10 +19,11 @@
 #     │   └── E
 #     └── C
 #
-# Refs: DD-014 (#41), #43, #44, #49
+# Refs: DD-014 (#41), #43, #44, #49, #108
 # =============================================================================
 
 import pytest
+from django.db import connection
 
 from clade.deletion import ADOPT
 from tests.models import AdoptNode
@@ -183,3 +187,142 @@ class TestAdoptQuerySetDelete:
         assert d.path == f"{a.path}.{d.pk}"
         assert e.path == f"{a.path}.{e.pk}"
         assert g.path == f"{d.path}.{g.pk}"
+
+
+# ---------------------------------------------------------------------------
+# Multi-parent batches (#108)
+# ---------------------------------------------------------------------------
+#
+# Django's Collector gathers the children of a whole batch with a single
+# ``parent__in`` query and calls ``on_delete`` once for that batch, so
+# ADOPT receives children of *different* parents in one call. Each child
+# must end under its nearest surviving ancestor, or become a root when
+# no ancestor survives.
+#
+# Every scenario runs through both deletion entry points:
+#   "queryset"  one QuerySet.delete() over all nodes  (one ADOPT batch)
+#   "instance"  instance.delete() on each node in turn (one batch each)
+# The resulting tree must be the same for both. Scenario 5 of #108
+# (correct paths, no orphan) is checked by _assert_tree() in every test.
+#
+# The FK check matters: pytest-django rolls each test back, so deferred
+# FK constraints are never checked at commit. A child re-parented to a
+# node deleted in the same batch would pass every parent/path assertion
+# unnoticed; ``connection.check_constraints()`` makes it fail.
+
+
+def _make(name, parent=None):
+    node = AdoptNode.objects.create(name=name, parent=parent)
+    node.refresh_from_db()
+    return node
+
+
+def _delete(mode, nodes):
+    """Delete ``nodes`` through the entry point named by ``mode``."""
+    if mode == "queryset":
+        AdoptNode.objects.filter(pk__in=[n.pk for n in nodes]).delete()
+    else:
+        for node in nodes:
+            AdoptNode.objects.get(pk=node.pk).delete()
+
+
+def _assert_tree(expected):
+    """Assert the surviving tree is exactly ``expected``.
+
+    ``expected`` maps each surviving node name to its parent name, or to
+    ``None`` for a root. Checks, in order: the set of survivors, every
+    ``parent_id``, every path (rebuilt independently from the expected
+    parents), and the database FK constraints (no orphan).
+    """
+    survivors = {n.name: n for n in AdoptNode.objects.all()}
+    assert set(survivors) == set(expected)
+
+    for name, parent_name in expected.items():
+        parent = survivors[parent_name] if parent_name else None
+        assert survivors[name].parent_id == (parent.pk if parent else None), name
+
+    def expected_path(name):
+        node, parent_name = survivors[name], expected[name]
+        if parent_name is None:
+            return str(node.pk)
+        return f"{expected_path(parent_name)}.{node.pk}"
+
+    for name in expected:
+        assert survivors[name].path == expected_path(name), name
+
+    connection.check_constraints()
+
+
+@pytest.fixture(params=["queryset", "instance"])
+def delete_mode(request):
+    return request.param
+
+
+@pytest.mark.django_db
+class TestAdoptMultiParentDelete:
+    """ADOPT re-parents each child under its own nearest surviving ancestor."""
+
+    def test_siblings_with_same_parent(self, adopt_tree, delete_mode):
+        """Scenario 1 — D and E share B: G goes to B, as before."""
+        _delete(delete_mode, [adopt_tree["D"], adopt_tree["E"]])
+        _assert_tree({"A": None, "B": "A", "C": "A", "G": "B"})
+
+    def test_two_distinct_trees(self, db, delete_mode):
+        """Scenario 2 — M1 and M2 in separate trees: C2 stays under G2.
+
+        v0.7.0 sends C2 under G1 (the grandparent of the first child).
+        """
+        g1, g2 = _make("G1"), _make("G2")
+        m1, m2 = _make("M1", g1), _make("M2", g2)
+        _make("C1", m1)
+        _make("C2", m2)
+
+        _delete(delete_mode, [m1, m2])
+
+        _assert_tree({"G1": None, "G2": None, "C1": "G1", "C2": "G2"})
+
+    def test_two_branches_of_one_tree(self, db, delete_mode):
+        """Scenario 3 — X1 under M1, X2 under M2, same root R."""
+        r = _make("R")
+        m1, m2 = _make("M1", r), _make("M2", r)
+        x1, x2 = _make("X1", m1), _make("X2", m2)
+        _make("C1", x1)
+        _make("C2", x2)
+
+        _delete(delete_mode, [x1, x2])
+
+        _assert_tree({"R": None, "M1": "R", "M2": "R", "C1": "M1", "C2": "M2"})
+
+    @pytest.mark.parametrize(
+        ("deleted", "expected"),
+        [
+            pytest.param(
+                ["B", "D"],
+                {"A": None, "C": "A", "E": "A", "G": "A"},
+                id="node-and-child",
+            ),
+            pytest.param(
+                ["A", "D"],
+                {"B": None, "C": None, "E": "B", "G": "B"},
+                id="root-and-grandchild",
+            ),
+            pytest.param(
+                ["A", "B", "D"],
+                {"C": None, "E": None, "G": None},
+                id="whole-ancestor-chain",
+            ),
+        ],
+    )
+    def test_node_and_descendant_in_same_batch(
+        self, adopt_tree, delete_mode, deleted, expected
+    ):
+        """Scenario 4 — children skip every deleted ancestor (see #108).
+
+        Finding on v0.7.0 (QuerySet.delete()): "node-and-child" and
+        "whole-ancestor-chain" happen to be right, "root-and-grandchild"
+        makes G a root instead of leaving it under B. Grouping by parent
+        alone re-parents G to D's parent, itself deleted in the batch:
+        a dangling FK caught only by check_constraints().
+        """
+        _delete(delete_mode, [adopt_tree[name] for name in deleted])
+        _assert_tree(expected)
