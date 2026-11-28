@@ -7,8 +7,14 @@
 #              Minimal AffinityRule pair (DD-005) — "geo" channel on
 #              region/cost_center, "management" channel on manager/lead.
 #              Mirrors the DD-005 §Declaration example almost verbatim.
+# AffinityTranslation
+#              Self-referencing rule on one field (order_id -> order_id):
+#              symmetric, one row per unordered pair (#109).
+# AffinityRelay
+#              Self-referencing rule across two fields (out_ref -> in_ref):
+#              directed, p->q and q->p are distinct facts (#109).
 #
-# Refs: DD-005 (#5), DD-012 (#39), DD-014 (#41), #47, #49
+# Refs: DD-005 (#5), DD-012 (#39), DD-014 (#41), #47, #49, #109
 # =============================================================================
 
 from django.db import models
@@ -251,3 +257,63 @@ class AffinityChainD(CladeNode):
 
     def __str__(self) -> str:
         return f"ChainD({self.pk})"
+
+
+class AffinityTranslation(CladeNode):
+    """Self-referencing rule on a single field — symmetric (#109).
+
+    Instances sharing an ``order_id`` are translations of one another,
+    the case that revealed #109 (a source model targeting itself, with
+    ``local_field == target_field``). The relation is symmetric: ``p``
+    matches ``q`` exactly when ``q`` matches ``p``, so each unordered
+    pair must be stored once, whichever instance is saved first and
+    whichever save path (source or target branch) writes it.
+
+    A single rule, ``shared=False``: never a pivot under ``clade.E003``
+    or for closure, so no derived row is ever produced.
+    """
+
+    title = models.CharField(max_length=64)
+    order_id = models.CharField(max_length=64, null=True, blank=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+        affinity_rules = [
+            AffinityRule(
+                "order_id",
+                to="tests.AffinityTranslation",
+                target_field="order_id",
+                channel="translation",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return self.title
+
+
+class AffinityRelay(CladeNode):
+    """Self-referencing rule across two fields — directed (#109).
+
+    A row ``p -> q`` records ``p.out_ref == q.in_ref``; a row ``q -> p``
+    records ``q.out_ref == p.in_ref``. Both may hold at once, with
+    different values: they are two facts, not a mirrored duplicate, and
+    must both be kept. Guards the #109 fix against collapsing them.
+    """
+
+    name = models.CharField(max_length=64)
+    out_ref = models.CharField(max_length=64, null=True, blank=True)
+    in_ref = models.CharField(max_length=64, null=True, blank=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+        affinity_rules = [
+            AffinityRule(
+                "out_ref",
+                to="tests.AffinityRelay",
+                target_field="in_ref",
+                channel="relay",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
