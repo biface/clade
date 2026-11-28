@@ -31,7 +31,7 @@
 # scalar field types (see _ALLOWED_FIELD_TYPES below), enforced by
 # clade.E002 (clade/checks.py) — not repeated here.
 #
-# Refs: DD-004 (#4), DD-005 (#5, amended 2026-08 — allowlist)
+# Refs: DD-004 (#4), DD-005 (#5, amended 2026-08 — allowlist), #66, #109
 # =============================================================================
 
 from __future__ import annotations
@@ -144,7 +144,10 @@ class Affinity(models.Model):
 
     One row per pair (not two mirrored rows): ``node.affinities()`` reads
     across both sides, so consistency has exactly one row to maintain per
-    relationship rather than two that could drift apart.
+    relationship rather than two that could drift apart. Enforced by the
+    ``clade_affinity_unique_pair`` constraint (#66); a rule targeting its
+    own model on the same field stores its canonical orientation only
+    (#109).
 
     ``is_derived`` distinguishes a direct pair (materialised by the
     v0.5.0 signal handlers below, DD-005) from a derived pair produced
@@ -191,6 +194,22 @@ class Affinity(models.Model):
     )
 
     class Meta:
+        constraints = [
+            # At most one row per (pair, channel) — required by #66. A
+            # directed self-referencing rule stores (a, b) and (b, a) as two
+            # distinct rows, a symmetric one only its canonical orientation
+            # (#109): both satisfy this constraint.
+            models.UniqueConstraint(
+                fields=[
+                    "content_type_a",
+                    "object_id_a",
+                    "content_type_b",
+                    "object_id_b",
+                    "channel",
+                ],
+                name="clade_affinity_unique_pair",
+            ),
+        ]
         indexes = [
             # Duplicated composite index on both sides: post_save/post_delete
             # must look up existing rows regardless of which side the saved
@@ -322,6 +341,22 @@ def register_affinity_signals() -> None:
 # =============================================================================
 
 
+def _is_symmetric_self_rule(source_model: type[Model], rule: AffinityRule) -> bool:
+    """True when *rule* targets its own declaring model on the same field.
+
+    Such a rule is symmetric — ``p`` matches ``q`` exactly when ``q``
+    matches ``p`` — so a pair is one fact, stored once in its canonical
+    orientation (``object_id_a < object_id_b``) and written by the source
+    branch alone (#109). A self-referencing rule across two fields
+    (``local_field != target_field``) is directed: ``p -> q`` and
+    ``q -> p`` are two distinct facts, handled like any other rule.
+    """
+    return (
+        rule.local_field == rule.target_field
+        and rule.get_target_model() is source_model
+    )
+
+
 def _sync_source_instance(
     instance, source_model: type[Model], rule: AffinityRule
 ) -> None:
@@ -331,14 +366,23 @@ def _sync_source_instance(
     this rule's channel, then recreates one row per current match on the
     target model. A no-op recreate (value unchanged, same matches) still
     costs a delete + re-insert — see module-level note above.
+
+    For a symmetric self-referencing rule (``_is_symmetric_self_rule``),
+    the instance may sit on either side of a canonical row: both sides
+    are cleared, and each pair is recreated with the lower pk on side a.
     """
     ct_source = ContentType.objects.get_for_model(source_model)
+    symmetric = _is_symmetric_self_rule(source_model, rule)
 
-    Affinity.objects.filter(
-        content_type_a=ct_source,
-        object_id_a=instance.pk,
-        channel=rule.channel,
-    ).delete()
+    stale = Affinity.objects.filter(content_type_a=ct_source, channel=rule.channel)
+    if symmetric:
+        stale = stale.filter(
+            Q(object_id_a=instance.pk) | Q(object_id_b=instance.pk),
+            content_type_b=ct_source,
+        )
+    else:
+        stale = stale.filter(object_id_a=instance.pk)
+    stale.delete()
 
     value = getattr(instance, rule.local_field, None)
     if value is None:
@@ -348,20 +392,24 @@ def _sync_source_instance(
     ct_target = ContentType.objects.get_for_model(target_model)
     matches = target_model._default_manager.filter(**{rule.target_field: value})
 
-    Affinity.objects.bulk_create(
-        [
+    rows = []
+    for match in matches:
+        if ct_target.pk == ct_source.pk and match.pk == instance.pk:
+            continue
+        side_a, side_b = instance.pk, match.pk
+        if symmetric and side_b < side_a:
+            side_a, side_b = side_b, side_a
+        rows.append(
             Affinity(
                 content_type_a=ct_source,
-                object_id_a=instance.pk,
+                object_id_a=side_a,
                 content_type_b=ct_target,
-                object_id_b=match.pk,
+                object_id_b=side_b,
                 channel=rule.channel,
                 value=str(value),
             )
-            for match in matches
-            if not (ct_target.pk == ct_source.pk and match.pk == instance.pk)
-        ]
-    )
+        )
+    Affinity.objects.bulk_create(rows)
 
 
 def _sync_target_instance(
@@ -438,6 +486,8 @@ def on_affinity_save(sender, instance, **kwargs) -> None:
     for rule in _source_registry.get(sender, []):
         _sync_source_instance(instance, sender, rule)
     for source_model, rule in _target_registry.get(sender, []):
+        if _is_symmetric_self_rule(source_model, rule):
+            continue  # Both sides already written by the source branch (#109).
         _sync_target_instance(instance, sender, source_model, rule)
 
     if relevant_channels:
