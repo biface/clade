@@ -1,0 +1,439 @@
+# =============================================================================
+# tests/test_query_counts.py — Query-count regression tests (#110, DD-020).
+#
+# Every clade write and read path is pinned to an exact number of queries.
+# The counts below are the v0.7.0 baseline, measured on the code base before
+# any v0.8.0 optimisation. An optimisation issue that changes a count updates
+# it here in the same merge request:
+#
+#   reparent of a subtree         N + 4      -> constant   #113
+#   ADOPT delete, subtree behind  2N + 7     -> constant   #114
+#   CASCADE delete, N children    N + 4      -> constant   #114
+#   siblings / piblings / niblings  2 / 3 / 2  -> 1        #115
+#   Affinity save, value unchanged  rewrites the group       #119
+#
+# Constant-in-N proofs run the same operation at N=10 and N=1000 and expect
+# the same count. The N axis is chosen so that it measures what clade does,
+# not how Django splits a statement:
+#
+# - ADOPT grows the subtree *behind* a fixed number of adopted children;
+#   the Collector's own batching only depends on the deleted nodes and their
+#   direct children.
+# - CASCADE and the flat ADOPT case stay at N=10, where no Collector batch
+#   limit applies on any backend.
+# - Affinity writes of N rows add one INSERT per bulk_create batch. The
+#   batch size is the backend's (SQLite: 999 parameters per statement;
+#   PostgreSQL and MariaDB: unbounded), so the expected count is computed
+#   from ``connection.ops.bulk_batch_size`` instead of being hard-coded.
+# - On a backend that cannot defer constraint checks (MariaDB), Django's
+#   CASCADE first sets a nullable self-referencing FK to NULL, in chunks of
+#   ``GET_ITERATOR_CHUNK_SIZE``. That term is computed from the backend
+#   features in the same way.
+#
+# The ContentType cache is cleared and warmed before every test: otherwise
+# the first ``get_for_model`` of a test costs one query, depending on test
+# order. A warm cache is also the steady state of a running application.
+#
+# Refs: DD-020 (#107), #110
+# =============================================================================
+
+import math
+
+import pytest
+from django.apps import apps
+from django.contrib.contenttypes.models import ContentType
+from django.db import connection
+from django.db.models.sql.constants import GET_ITERATOR_CHUNK_SIZE
+
+from clade.affinity import Affinity, _recompute_shared_closure
+from tests.models import (
+    AdoptNode,
+    AffinityDepartment,
+    AffinityDepartmentAlt,
+    AffinityProject,
+    AffinityRelay,
+    AffinityTranslation,
+    SimpleNode,
+)
+
+SIZES = [10, 1000]
+
+
+@pytest.fixture(autouse=True)
+def warm_content_types(db):
+    """Make ContentType lookups free and order-independent."""
+    ContentType.objects.clear_cache()
+    for model in apps.get_app_config("tests").get_models():
+        ContentType.objects.get_for_model(model)
+    ContentType.objects.get_for_model(Affinity)
+
+
+def affinity_insert_batches(rows):
+    """Number of INSERT statements ``bulk_create`` issues for *rows* rows.
+
+    Mirrors ``QuerySet._batched_insert``: the backend caps the batch size
+    from the fields written (the primary key excluded).
+    """
+    if rows == 0:
+        return 0
+    fields = [f for f in Affinity._meta.concrete_fields if not f.primary_key]
+    batch = max(connection.ops.bulk_batch_size(fields, [None] * rows), 1)
+    return math.ceil(rows / batch)
+
+
+def cascade_fk_nulling(model, rows):
+    """UPDATEs Django's CASCADE issues to null *rows* self-referencing FKs.
+
+    Mirrors ``django.db.models.deletion.CASCADE``: only for a nullable FK,
+    only on a backend that cannot defer constraint checks.
+    """
+    nullable = model._meta.get_field("parent").null
+    if rows == 0 or not nullable or connection.features.can_defer_constraint_checks:
+        return 0
+    return math.ceil(rows / GET_ITERATOR_CHUNK_SIZE)
+
+
+def reload(node):
+    """A fresh instance, with no related object cached."""
+    return type(node).objects.get(pk=node.pk)
+
+
+def flat(model, n, parent=None, **fields):
+    """A node under *parent* with *n* leaf children, reloaded."""
+    top = model.objects.create(name="top", parent=parent, **fields)
+    for i in range(n):
+        model.objects.create(name=f"leaf-{i}", parent=top, **fields)
+    return reload(top)
+
+
+@pytest.fixture
+def chain(db):
+    """root -> mid -> node -> leaf, plus a pibling and a nibling for node."""
+    root = SimpleNode.objects.create(name="root")
+    mid = SimpleNode.objects.create(name="mid", parent=root)
+    aunt = SimpleNode.objects.create(name="aunt", parent=root)
+    SimpleNode.objects.create(name="cousin", parent=aunt)
+    node = SimpleNode.objects.create(name="node", parent=mid)
+    sister = SimpleNode.objects.create(name="sister", parent=mid)
+    SimpleNode.objects.create(name="nibling", parent=sister)
+    SimpleNode.objects.create(name="leaf", parent=node)
+    return {"root": root, "mid": mid, "node": node}
+
+
+# ---------------------------------------------------------------------------
+# Tree writes
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+class TestTreeCreate:
+    """INSERT, SELECT of the parent path (non-root), UPDATE of the path."""
+
+    def test_create_root(self, django_assert_num_queries):
+        with django_assert_num_queries(2):
+            SimpleNode.objects.create(name="root")
+
+    def test_create_child(self, chain, django_assert_num_queries):
+        with django_assert_num_queries(3):
+            SimpleNode.objects.create(name="child", parent=chain["root"])
+
+    def test_create_deep_child(self, chain, django_assert_num_queries):
+        with django_assert_num_queries(3):
+            SimpleNode.objects.create(name="child", parent=chain["node"])
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_create_child_constant_in_siblings(self, n, django_assert_num_queries):
+        parent = flat(SimpleNode, n)
+        with django_assert_num_queries(3):
+            SimpleNode.objects.create(name="child", parent=parent)
+
+
+@pytest.mark.django_db
+class TestTreeResave:
+    """A save that changes no parent rewrites no path."""
+
+    def test_resave_root(self, chain, django_assert_num_queries):
+        root = reload(chain["root"])
+        with django_assert_num_queries(1):
+            root.save()
+
+    def test_resave_child(self, chain, django_assert_num_queries):
+        node = reload(chain["node"])
+        with django_assert_num_queries(2):
+            node.save()
+
+
+@pytest.mark.django_db
+class TestTreeReparent:
+    def test_reparent_leaf(self, chain, django_assert_num_queries):
+        leaf = SimpleNode.objects.get(name="leaf")
+        leaf.parent = chain["root"]
+        with django_assert_num_queries(4):
+            leaf.save()
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_reparent_subtree(self, n, django_assert_num_queries):
+        """Baseline: one UPDATE per descendant. #113 makes it constant."""
+        top = flat(SimpleNode, n, parent=SimpleNode.objects.create(name="old"))
+        top.parent = SimpleNode.objects.create(name="new")
+        with django_assert_num_queries(n + 4):
+            top.save()
+
+
+@pytest.mark.django_db
+class TestTreeDelete:
+    def test_cascade_delete_leaf(self, chain, django_assert_num_queries):
+        leaf = SimpleNode.objects.get(name="leaf")
+        with django_assert_num_queries(3):
+            leaf.delete()
+
+    def test_cascade_delete_children(self, django_assert_num_queries):
+        """Baseline: one useless SELECT per deleted node. #114 removes them."""
+        n = 10
+        top = flat(SimpleNode, n, parent=SimpleNode.objects.create(name="root"))
+        with django_assert_num_queries(n + 4 + cascade_fk_nulling(SimpleNode, n)):
+            top.delete()
+
+    def test_adopt_delete_leaf(self, django_assert_num_queries):
+        leaf = reload(
+            AdoptNode.objects.create(
+                name="leaf", parent=AdoptNode.objects.create(name="root")
+            )
+        )
+        with django_assert_num_queries(3):
+            leaf.delete()
+
+    def test_adopt_delete_children(self, django_assert_num_queries):
+        n = 10
+        top = flat(AdoptNode, n, parent=AdoptNode.objects.create(name="root"))
+        with django_assert_num_queries(2 * n + 5):
+            top.delete()
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_adopt_delete_subtree_behind_one_child(self, n, django_assert_num_queries):
+        """Baseline: every path below is recomputed. #114 makes it constant."""
+        doomed = AdoptNode.objects.create(
+            name="doomed", parent=AdoptNode.objects.create(name="root")
+        )
+        flat(AdoptNode, n, parent=doomed)
+        doomed = reload(doomed)
+        with django_assert_num_queries(2 * n + 7):
+            doomed.delete()
+
+
+# ---------------------------------------------------------------------------
+# Tree reads — one fresh instance, nothing cached
+# ---------------------------------------------------------------------------
+
+
+READS = [
+    ("ancestors", lambda node: list(node.ancestors()), 1),
+    ("descendants", lambda node: list(node.descendants()), 1),
+    ("cousins", lambda node: list(node.cousins()), 1),
+    ("root", lambda node: node.root, 1),
+    ("is_leaf", lambda node: node.is_leaf, 1),
+    ("is_root", lambda node: node.is_root, 0),
+    # Baseline: the parent (and grandparent) object is loaded. #115.
+    ("siblings", lambda node: list(node.siblings()), 2),
+    ("piblings", lambda node: list(node.piblings()), 3),
+    ("niblings", lambda node: list(node.niblings()), 2),
+]
+
+
+@pytest.mark.django_db
+class TestTreeReads:
+    @pytest.mark.parametrize("name, read, expected", READS, ids=[r[0] for r in READS])
+    def test_read(self, chain, name, read, expected, django_assert_num_queries):
+        node = reload(chain["node"])
+        with django_assert_num_queries(expected):
+            read(node)
+
+    @pytest.mark.parametrize("n", SIZES)
+    @pytest.mark.parametrize("name, read, expected", READS, ids=[r[0] for r in READS])
+    def test_read_constant_in_tree_size(
+        self, chain, n, name, read, expected, django_assert_num_queries
+    ):
+        flat(SimpleNode, n, parent=chain["mid"])
+        node = reload(chain["node"])
+        with django_assert_num_queries(expected):
+            read(node)
+
+    def test_siblings_of_root(self, chain, django_assert_num_queries):
+        root = reload(chain["root"])
+        with django_assert_num_queries(1):
+            list(root.siblings())
+
+
+# ---------------------------------------------------------------------------
+# Affinity — writes
+#
+# Every save of a CladeNode with Affinity rules pays its own path queries
+# (1 for a root UPDATE, 2 when resaving a child) on top of the Affinity
+# work below. All the models used here are roots.
+# ---------------------------------------------------------------------------
+
+
+def projects(n, **fields):
+    for i in range(n):
+        AffinityProject.objects.create(title=f"p-{i}", **fields)
+
+
+@pytest.mark.django_db
+class TestAffinityDirectedWrites:
+    """Directed rules: each matching partner adds one row."""
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_relay_source_create(self, n, django_assert_num_queries):
+        for i in range(n):
+            AffinityRelay.objects.create(name=f"r-{i}", in_ref="k")
+        with django_assert_num_queries(5 + affinity_insert_batches(n)):
+            AffinityRelay.objects.create(name="source", out_ref="k")
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_source_create(self, n, django_assert_num_queries):
+        """AffinityDepartment: "management" matches n projects, "geo" is null."""
+        projects(n, lead="L")
+        with django_assert_num_queries(7 + affinity_insert_batches(n)):
+            AffinityDepartment.objects.create(name="dept", manager="L")
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_source_resave_unchanged(self, n, django_assert_num_queries):
+        """Baseline: the unchanged group is deleted and rewritten. #119."""
+        projects(n, lead="L")
+        dept = reload(AffinityDepartment.objects.create(name="dept", manager="L"))
+        with django_assert_num_queries(6 + affinity_insert_batches(n)):
+            dept.save()
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_target_resave_constant(self, n, django_assert_num_queries):
+        """A target with one matching source, among n projects sharing the value."""
+        projects(n, lead="L")
+        AffinityDepartment.objects.create(name="dept", manager="L")
+        project = AffinityProject.objects.get(title="p-0")
+        with django_assert_num_queries(7 + affinity_insert_batches(1)):
+            project.save()
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_target_delete_constant(self, n, django_assert_num_queries):
+        projects(n, lead="L")
+        AffinityDepartment.objects.create(name="dept", manager="L")
+        project = AffinityProject.objects.get(title="p-0")
+        with django_assert_num_queries(5):
+            project.delete()
+
+
+@pytest.mark.django_db
+class TestAffinitySharedWrites:
+    """shared=True ("geo"): source writes, then the closure of the group."""
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_source_create(self, n, django_assert_num_queries):
+        projects(n, cost_center="X")
+        with django_assert_num_queries(9 + affinity_insert_batches(n)):
+            AffinityDepartment.objects.create(name="dept", region="X")
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_second_source_create_closes(self, n, django_assert_num_queries):
+        """The derived dept <-> alt row is written in its own batch."""
+        projects(n, cost_center="X")
+        AffinityDepartment.objects.create(name="dept", region="X")
+        with django_assert_num_queries(
+            8 + affinity_insert_batches(n) + affinity_insert_batches(1)
+        ):
+            AffinityDepartmentAlt.objects.create(name="alt", zone="X")
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_source_resave_unchanged(self, n, django_assert_num_queries):
+        """Baseline: the group and its closure are rewritten. #119, #121."""
+        projects(n, cost_center="X")
+        dept = reload(AffinityDepartment.objects.create(name="dept", region="X"))
+        AffinityDepartmentAlt.objects.create(name="alt", zone="X")
+        with django_assert_num_queries(
+            8 + affinity_insert_batches(n) + affinity_insert_batches(1)
+        ):
+            dept.save()
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_source_delete_constant(self, n, django_assert_num_queries):
+        projects(n, cost_center="X")
+        dept = reload(AffinityDepartment.objects.create(name="dept", region="X"))
+        AffinityDepartmentAlt.objects.create(name="alt", zone="X")
+        with django_assert_num_queries(7):
+            dept.delete()
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_closure_of_closed_group_constant(self, n, django_assert_num_queries):
+        projects(n, cost_center="X")
+        AffinityDepartment.objects.create(name="dept", region="X")
+        AffinityDepartmentAlt.objects.create(name="alt", zone="X")
+        with django_assert_num_queries(2):
+            _recompute_shared_closure("geo")
+
+
+@pytest.mark.django_db
+class TestAffinitySymmetricWrites:
+    """Symmetric self-referencing rule (#109).
+
+    A group of n members holds n(n-1)/2 rows, so building one at N=1000
+    would cost about 500,000 rows: these paths are pinned at N=10 only.
+    """
+
+    N = 10
+
+    @pytest.fixture
+    def group(self, db):
+        for i in range(self.N):
+            AffinityTranslation.objects.create(title=f"t-{i}", order_id="g")
+
+    def test_create_joining_group(self, group, django_assert_num_queries):
+        with django_assert_num_queries(4 + affinity_insert_batches(self.N)):
+            AffinityTranslation.objects.create(title="new", order_id="g")
+
+    def test_create_without_match(self, group, django_assert_num_queries):
+        with django_assert_num_queries(4):
+            AffinityTranslation.objects.create(title="solo", order_id="other")
+
+    def test_create_null_value(self, group, django_assert_num_queries):
+        with django_assert_num_queries(3):
+            AffinityTranslation.objects.create(title="null")
+
+    def test_resave_unchanged(self, group, django_assert_num_queries):
+        """Baseline: the member's rows are deleted and rewritten. #119."""
+        member = AffinityTranslation.objects.get(title="t-0")
+        with django_assert_num_queries(3 + affinity_insert_batches(self.N - 1)):
+            member.save()
+
+    def test_change_value_leaving_group(self, group, django_assert_num_queries):
+        member = AffinityTranslation.objects.get(title="t-0")
+        member.order_id = "elsewhere"
+        with django_assert_num_queries(3):
+            member.save()
+
+    def test_delete_member(self, group, django_assert_num_queries):
+        member = AffinityTranslation.objects.get(title="t-0")
+        with django_assert_num_queries(4):
+            member.delete()
+
+
+# ---------------------------------------------------------------------------
+# Affinity — reads
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+class TestAffinityReads:
+    """One query for the rows, one per partner model."""
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_affinities_constant(self, n, django_assert_num_queries):
+        projects(n, lead="L")
+        dept = reload(AffinityDepartment.objects.create(name="dept", manager="L"))
+        with django_assert_num_queries(2):
+            list(dept.affinities())
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_affinities_grouped_constant(self, n, django_assert_num_queries):
+        projects(n, lead="L")
+        dept = reload(AffinityDepartment.objects.create(name="dept", manager="L"))
+        with django_assert_num_queries(2):
+            {key: list(rows) for key, rows in dept.affinities_grouped().items()}
