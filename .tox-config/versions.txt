@@ -19,6 +19,7 @@ py310
 py311
 py312
 py313
+py314
 
 # Django 6.0+ — activé à v0.9.0
 # py312-djlatest

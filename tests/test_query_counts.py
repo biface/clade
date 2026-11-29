@@ -30,6 +30,11 @@
 #   ``GET_ITERATOR_CHUNK_SIZE``. That term is computed from the backend
 #   features in the same way.
 #
+# The N=1000 cases carry the ``scale`` marker. A query count does not depend
+# on the Python version, so they run once, in the py312 environment (and in
+# the coverage pass); py310, py311 and py313 deselect them. The N=10 cases
+# run everywhere.
+#
 # The ContentType cache is cleared and warmed before every test: otherwise
 # the first ``get_for_model`` of a test costs one query, depending on test
 # order. A warm cache is also the steady state of a running application.
@@ -56,7 +61,7 @@ from tests.models import (
     SimpleNode,
 )
 
-SIZES = [10, 1000]
+SIZES = [10, pytest.param(1000, marks=pytest.mark.scale, id="1000")]
 
 
 @pytest.fixture(autouse=True)

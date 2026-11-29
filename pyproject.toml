@@ -157,6 +157,7 @@ addopts                = [
 markers = [
     "django_db: marks tests requiring database access (deselect with '-m not django_db')",
     "integration: marks tests requiring a real database engine — PostgreSQL (DD-011) or MariaDB (CI only, DD-019)",
+    "scale: N=1000 query-count cases (#110) — run once, in py312 and coverage; deselected in py310, py311, py313, py314",
 ]
 
 
@@ -287,24 +288,39 @@ commands            = [
 # =============================================================================
 # Test environments — Django 5.2 LTS
 # Deps inherited from env_run_base (base.django.txt).
-# Commands inherited from env_run_base.
+# Commands inherited from env_run_base in py312; py310, py311, py313 and
+# py314 override them to deselect the `scale` marker.
 # =============================================================================
+
+# The `scale` marker (N=1000 query-count cases, #110) runs in py312 only:
+# a query count does not depend on the Python version. A later `-m` given
+# on the command line replaces the one in [tool.pytest.ini_options] addopts.
 
 [tool.tox.env.py310]
 description = "pytest — Python 3.10 × Django 5.2 LTS"
 base_python = "python3.10"
+commands    = [["pytest", "-m", "not integration and not scale"]]
 
 [tool.tox.env.py311]
 description = "pytest — Python 3.11 × Django 5.2 LTS"
 base_python = "python3.11"
+commands    = [["pytest", "-m", "not integration and not scale"]]
 
 [tool.tox.env.py312]
-description = "pytest — Python 3.12 × Django 5.2 LTS"
+description = "pytest — Python 3.12 × Django 5.2 LTS (includes the scale cases)"
 base_python = "python3.12"
 
 [tool.tox.env.py313]
 description = "pytest — Python 3.13 × Django 5.2 LTS"
 base_python = "python3.13"
+commands    = [["pytest", "-m", "not integration and not scale"]]
+
+# Local only for now (.tox-config/versions.txt); not yet in CI, env_list or
+# the classifiers. Django 5.2 supports Python 3.14 from 5.2.8 on.
+[tool.tox.env.py314]
+description = "pytest — Python 3.14 × Django 5.2 LTS"
+base_python = "python3.14"
+commands    = [["pytest", "-m", "not integration and not scale"]]
 
 # =============================================================================
 # Test environments — Django latest (activated at v0.9.0)
