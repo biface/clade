@@ -57,6 +57,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Typing :: Typed",
 ]
@@ -189,7 +190,7 @@ exclude_lines = [
 #
 # Environment naming follows ndict-tools convention (DD-009):
 #   Quality : basedpyright, flake8, black-check, isort-check, bandit
-#   Tests   : py310, py311, py312, py313  (deps from base.django.txt)
+#   Tests   : py310, py311, py312, py313, py314  (deps from base.django.txt)
 #   djlatest: py312-djlatest … py314-djlatest — activated at v0.9.0
 #   Extras  : coverage, integration (v0.3.0), pre-push
 #
@@ -208,18 +209,19 @@ env_list  = [
     "black-check",
     "isort-check",
     "bandit",
-    # Tests — Django 5.2 LTS (v0.1.0 → v0.8.0)
+    # Tests — Django 5.2 LTS (py314 from v0.8.0, Django >= 5.2.8)
     "py310",
     "py311",
     "py312",
     "py313",
+    "py314",
     # Django 6.0+ — activated at v0.9.0
     # "py312-djlatest",
     # "py313-djlatest",
     # "py314-djlatest",
 ]
 
-# Base for all test environments (py310, py311, py312, py313)
+# Base for all test environments (py310, py311, py312, py313, py314)
 # Quality environments override commands and deps entirely.
 # Coverage flags are intentionally absent: coverage is generated
 # by tox -e coverage only, not duplicated across all Python versions.
@@ -315,8 +317,7 @@ description = "pytest — Python 3.13 × Django 5.2 LTS"
 base_python = "python3.13"
 commands    = [["pytest", "-m", "not integration and not scale"]]
 
-# Local only for now (.tox-config/versions.txt); not yet in CI, env_list or
-# the classifiers. Django 5.2 supports Python 3.14 from 5.2.8 on.
+# Django 5.2 supports Python 3.14 from 5.2.8 on (CI job test:py314, #127).
 [tool.tox.env.py314]
 description = "pytest — Python 3.14 × Django 5.2 LTS"
 base_python = "python3.14"

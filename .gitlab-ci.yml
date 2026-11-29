@@ -6,7 +6,7 @@
 # ──────────────────
 #   check       Quality analysis (flake8, black, isort, basedpyright, bandit)
 #               every push + MR
-#   test        pytest matrix (Django 5.2 × py310–313) + migrations
+#   test        pytest matrix (Django 5.2 × py310–314) + migrations
 #               every push + MR, after check
 #   integrate   PostgreSQL + ltree and MariaDB backend validation
 #               version tags + scheduled pipelines
@@ -24,7 +24,8 @@
 #
 # Django version matrix
 # ─────────────────────
-#   v0.1.0 → v0.8.0  Django 5.2 LTS only   Python 3.10–3.13
+#   v0.1.0 → v0.7.0  Django 5.2 LTS only   Python 3.10–3.13
+#   v0.8.0            Django 5.2 LTS only   Python 3.10–3.14  (3.14: Django ≥ 5.2.8)
 #   v0.9.0            Django 5.2 + 6.x      Python 3.12–3.14  (djlatest, see below)
 #   v1.0.0            Django 5.2 + 6.x      Python 3.12–3.14
 #
@@ -36,6 +37,21 @@
 #   TEST_PYPI_API_TOKEN  masked, protected     (inject on protected tags v* only)
 #
 # =============================================================================
+
+# ─── Workflow ─────────────────────────────────────────────────────────────────
+# One pipeline per change. Without this block, a push to a branch that has an
+# open merge request starts both a branch pipeline and a merge-request
+# pipeline, and every check and test job runs twice (#127). The branch
+# pipeline is dropped in that case only; tags, schedules, pushes without a
+# merge request and web/API pipelines are unchanged, and `-o ci.skip` still
+# skips everything.
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    - when: always
 
 stages:
   - check
@@ -152,6 +168,9 @@ check:docs:
 #
 # The push pipeline always uses SQLite (standard tests, see DD-011).
 # PostgreSQL integration is handled by the dedicated integrate:postgresql job.
+#
+# The N=1000 query-count cases (pytest marker `scale`, #110) run in
+# test:py312 and cover:py312 only: the other tox environments deselect them.
 
 .test_base:
   extends: .rules_on_push
@@ -194,6 +213,13 @@ test:py313:
   script:
     - tox -e py313
 
+# Django 5.2 LTS — Python 3.14 (supported from Django 5.2.8 on)
+test:py314:
+  extends: .test_base
+  image: python:3.14
+  script:
+    - tox -e py314
+
 # Migration validation — MR targeting staging branch only (DD-011)
 # Runs the full Django migration machinery (no --no-migrations).
 # Guarantees migrations are correct before reaching production.
@@ -215,7 +241,10 @@ test:migrations:
 # ── TODO v0.9.0: Django 6.x environments (djlatest) ─────────────────────────
 # Activate at v0.9.0 by uncommenting these jobs and their counterparts in
 # pyproject.toml ([tool.tox] env_list) and .tox-config/versions.txt.
-# Python 3.14 is experimental — allow_failure: true is intentional.
+# Python 3.14 runs on Django 5.2 since v0.8.0 (test:py314); whether
+# py314-djlatest keeps allow_failure is decided at v0.9.0. Each djlatest
+# environment must also decide whether it runs the `scale` marker (#110):
+# a query count can depend on the Django version.
 #
 # test:py312-djlatest:
 #   extends: .test_base
@@ -231,7 +260,7 @@ test:migrations:
 #
 # test:py314-djlatest:
 #   extends: .test_base
-#   image: python:3.14-rc
+#   image: python:3.14
 #   allow_failure: true
 #   script:
 #     - tox -e py314-djlatest
@@ -367,6 +396,7 @@ cover:py312:
     - test:py311
     - test:py312
     - test:py313
+    - test:py314
   script:
     - tox -e coverage
   after_script:
@@ -399,6 +429,7 @@ build:package:
     - test:py311
     - test:py312
     - test:py313
+    - test:py314
     - integrate:postgresql
     - integrate:mariadb
     - cover:py312
