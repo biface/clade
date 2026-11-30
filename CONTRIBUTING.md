@@ -129,6 +129,50 @@ in the repository settings.
 
 ---
 
+## Benchmarks
+
+The benchmark suite (`tests/benchmarks/`, marker `benchmark`) measures how
+clade's operations grow with the number of nodes: tree writes and kinship
+reads on three tree shapes (chain, flat, balanced), and Affinity saves and
+deletes on a direct group and on a `shared=True` closure component. It runs
+on the PostgreSQL database of the integration tests, through real models
+and real signals, and reports timings only: nothing fails on a slow result.
+
+Every other environment deselects it, so `tox -e pre-push` never runs it.
+
+```bash
+tox -e benchmark                          # full run, about 15 minutes
+tox -e benchmark -- -k "flat-1000-"       # one shape and size
+CLADE_BENCH_BUDGET=1 tox -e benchmark     # fewer rounds, quicker run
+```
+
+- **Prerequisites**: the PostgreSQL setup and the `settings_integration_local.py`
+  file of [Integration tests](#integration-tests), and `pytest-benchmark`
+  (installed by the tox environment).
+- **Report**: `.benchmarks/benchmark.json` (gitignored), in pytest-benchmark's
+  JSON format. Each measurement carries `extra_info` (`op`, `shape`, `n`,
+  `rows`, `queries`) and the report records the database engine under
+  `machine_info.clade`; the host name is removed.
+- **Rounds**: one untimed run warms the caches and counts the queries, then
+  as many rounds as fit in `CLADE_BENCH_BUDGET` seconds (default 10), between
+  1 and 10. Each round runs in a savepoint rolled back afterwards, so every
+  round starts from the same tree.
+- **Sizes**: N = 100 to 31,623 in steps of √10. A chain is as deep as it is
+  long, and its depth is capped by the path field: depths the engine refuses
+  (about 88 levels on MariaDB with the default `max_length=255`, about 810 on
+  PostgreSQL) are reported as skipped. Closure components stop at n = 1,000:
+  they hold n(n−1)/2 rows.
+- **Reference runs**: the baseline run before a milestone's optimisations and
+  the final run after them are taken on the same machine and committed under
+  `docs/benchmarks/`.
+
+In CI, the job `benchmark:mariadb` runs the same suite on MariaDB
+(`tox -e benchmark-mariadb-ci`) on version tags and on scheduled pipelines
+whose schedule sets `CLADE_BENCHMARK=1`. It never blocks a pipeline and keeps
+the JSON report as an artifact.
+
+---
+
 ## Branch naming
 
 Follow the project branching strategy:

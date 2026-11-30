@@ -10,6 +10,8 @@
 #               every push + MR, after check
 #   integrate   PostgreSQL + ltree and MariaDB backend validation
 #               version tags + scheduled pipelines
+#               benchmark:mariadb (#111): informative, never gating;
+#               version tags + schedules with CLADE_BENCHMARK=1
 #   cover       Coverage report (py312) + Codecov upload
 #               main branch, MR→main, version tags
 #   build       Version consistency check + package build
@@ -35,6 +37,10 @@
 #   CLADE_DB_PASSWORD    masked, NOT protected (inject in all pipelines)
 #   PYPI_API_TOKEN       masked, protected     (inject on protected tags v* only)
 #   TEST_PYPI_API_TOKEN  masked, protected     (inject on protected tags v* only)
+#
+# Pipeline schedule variable (Build → Pipeline schedules)
+# ───────────────────────────────────────────────────────
+#   CLADE_BENCHMARK=1    runs benchmark:mariadb in that schedule's pipelines
 #
 # =============================================================================
 
@@ -318,7 +324,8 @@ integrate:postgresql:
     - tox -e integration-ci
 
 # MariaDB backend validation — CI ONLY (DD-019).
-# Same trigger rules and same `needs` as integrate:postgresql. There is no
+# Same trigger rules and same `needs` as integrate:postgresql (the setup is
+# shared with benchmark:mariadb through .mariadb_base). There is no
 # local counterpart on purpose: no settings_*_local module, no local tox
 # environment. tests/test_integration.py, test_affinity_integration.py and
 # test_affinity_transitivity_integration.py run unmodified, except that the
@@ -337,12 +344,9 @@ integrate:postgresql:
 #
 # Refs: DD-003 (#3), DD-011 (#32), DD-019 (#100)
 
-integrate:mariadb:
+.mariadb_base:
   stage: integrate
   image: python:3.12
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule"'
-    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(rc\d+)?$/'
   needs:
     - check:basedpyright
     - check:flake8
@@ -366,15 +370,52 @@ integrate:mariadb:
       ready=0
       for i in $(seq 1 30); do
         if mariadb --protocol=tcp -h mariadb -u root -p"$CLADE_DB_PASSWORD" \
-             -e "SELECT VERSION() AS server, @@character_set_server AS charset, @@collation_server AS collation;"; then
+             -e "SELECT VERSION() AS server, @@character_set_server AS charset, @@collation_server AS collation, @@sql_mode AS sql_mode;"; then
           ready=1
           break
         fi
         sleep 2
       done
       [ "$ready" = 1 ]
+
+integrate:mariadb:
+  extends: .mariadb_base
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(rc\d+)?$/'
   script:
     - tox -e integration-mariadb-ci
+
+# Benchmark suite on MariaDB — informative, never gating (#111, DD-020).
+# Same service and setup as integrate:mariadb (.mariadb_base). Reference
+# timings are taken locally on PostgreSQL (tox -e benchmark); this job keeps
+# the MariaDB JSON report as an artifact, read by the growth-curve script
+# (#112).
+#
+# Never gating: allow_failure, and absent from the `needs` of build, so a
+# failure or a slow run never holds back a release.
+# Triggers: version tags, and only the scheduled pipelines whose schedule
+# sets CLADE_BENCHMARK=1 (pipeline schedule variable). A full run takes
+# about 10 minutes on a workstation and more on shared runners (hence the
+# timeout); running it on every schedule would spend the compute minutes
+# of the namespace.
+#
+# Refs: DD-019 (#100), DD-020 (#107), #111
+
+benchmark:mariadb:
+  extends: .mariadb_base
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CLADE_BENCHMARK == "1"'
+    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(rc\d+)?$/'
+  allow_failure: true
+  timeout: 2h
+  script:
+    - tox -e benchmark-mariadb-ci
+  artifacts:
+    when: always
+    expire_in: 90 days
+    paths:
+      - .benchmarks/
 
 # ─── Stage: cover ─────────────────────────────────────────────────────────────
 # Coverage report generation and Codecov upload.

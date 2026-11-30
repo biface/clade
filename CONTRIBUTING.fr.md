@@ -129,6 +129,54 @@ masquée dans les paramètres du dépôt.
 
 ---
 
+## Benchmarks
+
+La suite de benchmarks (`tests/benchmarks/`, marqueur `benchmark`) mesure la
+croissance des opérations de clade avec le nombre de nœuds : écritures et
+lectures de parenté sur trois formes d'arbre (chaîne, plat, équilibré), et
+sauvegardes et suppressions Affinity sur un groupe direct et sur une
+composante de fermeture `shared=True`. Elle s'exécute sur la base PostgreSQL
+des tests d'intégration, avec de vrais modèles et de vrais signaux, et ne
+produit que des mesures : aucun résultat lent ne fait échouer quoi que ce soit.
+
+Tous les autres environnements la désélectionnent : `tox -e pre-push` ne la
+lance jamais.
+
+```bash
+tox -e benchmark                          # exécution complète, environ 15 minutes
+tox -e benchmark -- -k "flat-1000-"       # une forme et une taille
+CLADE_BENCH_BUDGET=1 tox -e benchmark     # moins de rounds, exécution rapide
+```
+
+- **Prérequis** : la configuration PostgreSQL et le fichier
+  `settings_integration_local.py` décrits dans
+  [Tests d'intégration](#tests-dintégration), et `pytest-benchmark` (installé
+  par l'environnement tox).
+- **Rapport** : `.benchmarks/benchmark.json` (ignoré par git), au format JSON
+  de pytest-benchmark. Chaque mesure porte un `extra_info` (`op`, `shape`, `n`,
+  `rows`, `queries`) et le rapport consigne le moteur de base de données sous
+  `machine_info.clade` ; le nom de la machine en est retiré.
+- **Rounds** : une exécution non chronométrée chauffe les caches et compte les
+  requêtes, puis autant de rounds que le permet un budget de
+  `CLADE_BENCH_BUDGET` secondes (10 par défaut), entre 1 et 10. Chaque round
+  s'exécute dans un savepoint annulé ensuite : tous partent du même arbre.
+- **Tailles** : N = 100 à 31 623 par pas de √10. Une chaîne est aussi profonde
+  que longue, et sa profondeur est plafonnée par le champ de chemin : les
+  profondeurs que le moteur refuse (environ 88 niveaux sur MariaDB avec
+  `max_length=255` par défaut, environ 810 sur PostgreSQL) sont signalées
+  comme ignorées. Les composantes de fermeture s'arrêtent à n = 1 000 : elles
+  contiennent n(n−1)/2 lignes.
+- **Exécutions de référence** : l'exécution de base, avant les optimisations
+  d'un jalon, et l'exécution finale, après, sont faites sur la même machine et
+  versionnées sous `docs/benchmarks/`.
+
+En CI, le job `benchmark:mariadb` exécute la même suite sur MariaDB
+(`tox -e benchmark-mariadb-ci`) sur les tags de version et sur les pipelines
+planifiés dont la planification définit `CLADE_BENCHMARK=1`. Il ne bloque
+jamais un pipeline et conserve le rapport JSON comme artefact.
+
+---
+
 ## Nommage des branches
 
 Suivre la stratégie de branches du projet :
