@@ -141,7 +141,7 @@ and real signals, and reports timings only: nothing fails on a slow result.
 Every other environment deselects it, so `tox -e pre-push` never runs it.
 
 ```bash
-tox -e benchmark                          # full run, tens of minutes
+tox -e benchmark                          # full run, under 25 minutes on the reference machine
 tox -e benchmark -- -k "flat-1000-"       # one shape and size
 CLADE_BENCH_BUDGET=1 tox -e benchmark     # fewer rounds, quicker run
 ```

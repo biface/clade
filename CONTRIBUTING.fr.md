@@ -143,7 +143,7 @@ Tous les autres environnements la désélectionnent : `tox -e pre-push` ne la
 lance jamais.
 
 ```bash
-tox -e benchmark                          # exécution complète, plusieurs dizaines de minutes
+tox -e benchmark                          # exécution complète, moins de 25 minutes sur la machine de référence
 tox -e benchmark -- -k "flat-1000-"       # une forme et une taille
 CLADE_BENCH_BUDGET=1 tox -e benchmark     # moins de rounds, exécution rapide
 ```
