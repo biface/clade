@@ -141,7 +141,7 @@ and real signals, and reports timings only: nothing fails on a slow result.
 Every other environment deselects it, so `tox -e pre-push` never runs it.
 
 ```bash
-tox -e benchmark                          # full run, about 15 minutes
+tox -e benchmark                          # full run, tens of minutes
 tox -e benchmark -- -k "flat-1000-"       # one shape and size
 CLADE_BENCH_BUDGET=1 tox -e benchmark     # fewer rounds, quicker run
 ```
@@ -157,14 +157,33 @@ CLADE_BENCH_BUDGET=1 tox -e benchmark     # fewer rounds, quicker run
   as many rounds as fit in `CLADE_BENCH_BUDGET` seconds (default 10), between
   1 and 10. Each round runs in a savepoint rolled back afterwards, so every
   round starts from the same tree.
-- **Sizes**: N = 100 to 31,623 in steps of √10. A chain is as deep as it is
-  long, and its depth is capped by the path field: depths the engine refuses
+- **Sizes**: N = 100 to 100,000 in steps of √10, three decades. A chain is
+  as deep as it is long (depths 3 to 1,000), and its depth is capped by the
+  path field: depths the engine refuses
   (about 88 levels on MariaDB with the default `max_length=255`, about 810 on
   PostgreSQL) are reported as skipped. Closure components stop at n = 1,000:
   they hold n(n−1)/2 rows.
 - **Reference runs**: the baseline run before a milestone's optimisations and
   the final run after them are taken on the same machine and committed under
-  `docs/benchmarks/`.
+  `docs/source/performance/data/`, next to the performance guide that
+  presents them.
+
+To analyse a report — exponent, fitted models and growth class per
+operation, shape and engine, as a Markdown table, optionally with one SVG
+figure per operation — use the growth-curve script. It needs only the
+standard library; the figures need matplotlib, which `tox -e growth`
+installs in its own environment:
+
+```bash
+python .tox-config/scripts/growth.py .benchmarks/benchmark.json
+tox -e growth -- .benchmarks/benchmark.json --plots figures/
+tox -e growth -- --compare BASELINE.json FINAL.json --output comparison.md
+```
+
+A class needs at least two decades of N: shorter series (the chain) are
+reported as *insufficient range*. Constant and logarithmic are decided on the
+growth over the whole range; linear and polynomial on the exponent of the
+approximation a + b·N^k, which sets the fixed cost apart.
 
 In CI, the job `benchmark:mariadb` runs the same suite on MariaDB
 (`tox -e benchmark-mariadb-ci`) on version tags and on scheduled pipelines

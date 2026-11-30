@@ -195,7 +195,8 @@ exclude_lines = [
 #   Quality : basedpyright, flake8, black-check, isort-check, bandit
 #   Tests   : py310, py311, py312, py313, py314  (deps from base.django.txt)
 #   djlatest: py312-djlatest … py314-djlatest — activated at v0.9.0
-#   Extras  : coverage, integration (v0.3.0), benchmark (v0.8.0), pre-push
+#   Extras  : coverage, integration (v0.3.0), benchmark and growth (v0.8.0),
+#             pre-push
 #
 # Scripts shared with ndict-tools (no modification):
 #   .tox-config/scripts/test.sh       reads versions.txt
@@ -482,6 +483,29 @@ commands            = [
     ["mkdir", "-p", "{toxinidir}/.benchmarks"],
     ["pytest", "-m", "benchmark",
      "--benchmark-json={toxinidir}/.benchmarks/{env_name}.json",
+     {replace = "posargs", extend = true}],
+]
+
+# =============================================================================
+# Growth-curve analysis (#112, DD-020) — reads benchmark reports
+#
+# growth.py is standard library only and also runs as plain
+# `python .tox-config/scripts/growth.py`; this environment adds matplotlib
+# for --plots without installing it in the project's environments.
+#
+#   tox -e growth -- .benchmarks/benchmark.json
+#   tox -e growth -- --compare BASE.json FINAL.json --output T.md --plots DIR
+#
+# Refs: DD-020 (#107), #112
+# =============================================================================
+
+[tool.tox.env.growth]
+description  = "Growth-curve analysis of benchmark reports (figures need matplotlib)"
+base_python  = "python3.12"
+skip_install = true
+deps         = ["-r {toxinidir}/.tox-config/requirements/growth.txt"]
+commands     = [
+    ["python", "{toxinidir}/.tox-config/scripts/growth.py",
      {replace = "posargs", extend = true}],
 ]
 

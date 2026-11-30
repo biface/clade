@@ -1,0 +1,6 @@
+# Growth-curve figures (#112) — installed only by tox -e growth.
+# growth.py itself uses the standard library; growth_plot.py needs
+# matplotlib, kept out of the project's own environments.
+#
+# Refs: DD-009 (#9), DD-020 (#107), #112
+matplotlib

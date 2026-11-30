@@ -143,7 +143,7 @@ Tous les autres environnements la désélectionnent : `tox -e pre-push` ne la
 lance jamais.
 
 ```bash
-tox -e benchmark                          # exécution complète, environ 15 minutes
+tox -e benchmark                          # exécution complète, plusieurs dizaines de minutes
 tox -e benchmark -- -k "flat-1000-"       # une forme et une taille
 CLADE_BENCH_BUDGET=1 tox -e benchmark     # moins de rounds, exécution rapide
 ```
@@ -160,15 +160,35 @@ CLADE_BENCH_BUDGET=1 tox -e benchmark     # moins de rounds, exécution rapide
   requêtes, puis autant de rounds que le permet un budget de
   `CLADE_BENCH_BUDGET` secondes (10 par défaut), entre 1 et 10. Chaque round
   s'exécute dans un savepoint annulé ensuite : tous partent du même arbre.
-- **Tailles** : N = 100 à 31 623 par pas de √10. Une chaîne est aussi profonde
-  que longue, et sa profondeur est plafonnée par le champ de chemin : les
+- **Tailles** : N = 100 à 100 000 par pas de √10, soit trois décades. Une
+  chaîne est aussi profonde que longue (profondeurs 3 à 1 000), et sa
+  profondeur est plafonnée par le champ de chemin : les
   profondeurs que le moteur refuse (environ 88 niveaux sur MariaDB avec
   `max_length=255` par défaut, environ 810 sur PostgreSQL) sont signalées
   comme ignorées. Les composantes de fermeture s'arrêtent à n = 1 000 : elles
   contiennent n(n−1)/2 lignes.
 - **Exécutions de référence** : l'exécution de base, avant les optimisations
   d'un jalon, et l'exécution finale, après, sont faites sur la même machine et
-  versionnées sous `docs/benchmarks/`.
+  versionnées sous `docs/source/performance/data/`, à côté du guide de
+  performance qui les présente.
+
+Pour analyser un rapport — exposant, modèles ajustés et classe de croissance
+par opération, forme et moteur, en tableau Markdown, avec en option une figure
+SVG par opération — utiliser le script de courbes de croissance. Il ne
+demande que la bibliothèque standard ; les figures demandent matplotlib, que
+`tox -e growth` installe dans son propre environnement :
+
+```bash
+python .tox-config/scripts/growth.py .benchmarks/benchmark.json
+tox -e growth -- .benchmarks/benchmark.json --plots figures/
+tox -e growth -- --compare BASE.json FINALE.json --output comparaison.md
+```
+
+Une classe demande au moins deux décades de N : les séries plus courtes (la
+chaîne) sont signalées en *plage insuffisante* (*insufficient range*).
+Constante et logarithmique se décident sur la croissance sur toute la plage ;
+linéaire et polynomiale sur l'exposant de l'approximation a + b·N^k, qui met
+le coût fixe à part.
 
 En CI, le job `benchmark:mariadb` exécute la même suite sur MariaDB
 (`tox -e benchmark-mariadb-ci`) sur les tags de version et sur les pipelines
