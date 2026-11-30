@@ -8,12 +8,13 @@
 # - Une version par ligne (ex: py310, py311)
 # - Les lignes vides et commençant par # sont ignorées
 #
-# Matrice active (v0.1.0 → v0.8.0) : Django 5.2 LTS × Python 3.10–3.13
+# Matrice active (v0.8.0) : Django 5.2 LTS × Python 3.10–3.14 (3.14 : Django ≥ 5.2.8)
 # Transition (v0.9.0) : ajouter py312-djlatest, py313-djlatest
-# Stable (v1.0.0)     : ajouter py314-djlatest
+# Stable (v1.0.0) : ajouter py314-djlatest
 #
 # Modification : éditer ce fichier uniquement — pas besoin de toucher tox.
 # ================================================
+
 
 py310
 py311
