@@ -13,8 +13,14 @@
 # AffinityRelay
 #              Self-referencing rule across two fields (out_ref -> in_ref):
 #              directed, p->q and q->p are distinct facts (#109).
+# BenchNode, BenchSource / BenchTarget, BenchMember / BenchMemberAlt /
+# BenchPartner
+#              Benchmark suite only (#111, tests/benchmarks/). Kept apart
+#              from the models above so that the baseline and final runs
+#              of v0.8.0 measure identical models.
 #
-# Refs: DD-005 (#5), DD-012 (#39), DD-014 (#41), #47, #49, #109
+# Refs: DD-005 (#5), DD-012 (#39), DD-014 (#41), DD-020 (#107), #47, #49,
+#       #109, #111
 # =============================================================================
 
 from django.db import models
@@ -317,3 +323,121 @@ class AffinityRelay(CladeNode):
 
     def __str__(self) -> str:
         return self.name
+
+
+# =============================================================================
+# Benchmark models (#111, DD-020).
+#
+# Used only by tests/benchmarks/ (marker `benchmark`). Each benchmark module
+# owns its tables for the duration of the module and empties them when it
+# ends, so that a measured table holds exactly the tree or group under
+# measurement: a full scan then costs what it costs at that size.
+#
+# Do not change these models between the baseline and the final benchmark
+# runs of a milestone — the two runs would no longer be comparable.
+# =============================================================================
+
+
+class BenchNode(CladeNode):
+    """Tree shapes of the benchmark suite (chain, flat, balanced).
+
+    ``ADOPT`` deletion, so that the same tables serve the ``ADOPT``
+    delete measurement and every other tree operation. The path field
+    is clade's default (``max_length=255``): the chain shape measures the
+    depth a default model can actually reach on each engine.
+    """
+
+    parent = models.ForeignKey(  # type: ignore[assignment]
+        "self",
+        null=True,
+        blank=True,
+        on_delete=ADOPT,
+        related_name="children",
+    )
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+
+
+class BenchTarget(CladeNode):
+    """Passive target of the direct (``shared=False``) benchmark group."""
+
+    tag = models.CharField(max_length=64, null=True, blank=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+
+
+class BenchSource(CladeNode):
+    """Source of the direct benchmark group: one DD-005 rule, no closure.
+
+    Touches no ``shared=True`` channel, so its saves never take the
+    closure snapshot path: the direct group measures DD-005 resync only.
+    """
+
+    tag = models.CharField(max_length=64, null=True, blank=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+        affinity_rules = [
+            AffinityRule(
+                "tag",
+                to="tests.BenchTarget",
+                target_field="tag",
+                channel="bench_direct",
+            ),
+        ]
+
+
+class BenchPartner(CladeNode):
+    """Pivot of the benchmark closure component (DD-018).
+
+    Named by two ``shared=True`` rules (``BenchMember`` and
+    ``BenchMemberAlt``) under ``bench_shared``: a consented junction, so
+    members matching one partner are closed into a clique through it.
+    """
+
+    zone = models.CharField(max_length=64, null=True, blank=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+
+
+class BenchMember(CladeNode):
+    """Members of the benchmark closure component."""
+
+    zone = models.CharField(max_length=64, null=True, blank=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+        affinity_rules = [
+            AffinityRule(
+                "zone",
+                to="tests.BenchPartner",
+                target_field="zone",
+                channel="bench_shared",
+                shared=True,
+            ),
+        ]
+
+
+class BenchMemberAlt(CladeNode):
+    """Second ``shared=True`` rule on ``BenchPartner``.
+
+    Exists only to make ``BenchPartner`` a genuine junction under
+    ``clade.E003`` and the closure; the benchmarks create no instance.
+    """
+
+    zone = models.CharField(max_length=64, null=True, blank=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+        affinity_rules = [
+            AffinityRule(
+                "zone",
+                to="tests.BenchPartner",
+                target_field="zone",
+                channel="bench_shared",
+                shared=True,
+            ),
+        ]
