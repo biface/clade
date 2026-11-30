@@ -396,9 +396,8 @@ integrate:mariadb:
 # failure or a slow run never holds back a release.
 # Triggers: version tags, and only the scheduled pipelines whose schedule
 # sets CLADE_BENCHMARK=1 (pipeline schedule variable). A full run takes
-# about 10 minutes on a workstation and more on shared runners (hence the
-# timeout); running it on every schedule would spend the compute minutes
-# of the namespace.
+# tens of minutes, more on shared runners (hence the timeout); running it
+# on every schedule would spend the compute minutes of the namespace.
 #
 # Refs: DD-019 (#100), DD-020 (#107), #111
 

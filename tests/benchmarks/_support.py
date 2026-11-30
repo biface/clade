@@ -32,21 +32,27 @@ from typing import Any, Callable
 from django.core.management.color import no_style
 from django.db import connection, transaction
 
-#: Tree and direct-group sizes: 10**2 to 10**4.5 (DD-020).
-GRID = (100, 316, 1_000, 3_162, 10_000, 31_623)
+#: Tree and direct-group sizes: 10**2 to 10**5, three decades. DD-020 set
+#: 10**4.5; 10**5 was added on 2026-11-30 (#112) so that the exponent of
+#: the last decade, which decides linear and polynomial classes, rests on
+#: points measured well above the fixed costs.
+GRID = (100, 316, 1_000, 3_162, 10_000, 31_623, 100_000)
 
 #: Chain depths. Depth is capped by the path field on every engine
 #: (measured 2026-11-30: about 88 levels on MariaDB with the default
 #: VARCHAR(255), about 810 on PostgreSQL where the B-tree index on ltree
 #: refuses rows over 2,704 bytes). A depth the engine refuses is skipped.
-CHAIN_GRID = (10, 32, 100, 316, 1_000)
+#: The grid starts at 3 so that PostgreSQL's reachable range, 3 to 316,
+#: spans the two decades a growth class needs (#112); upwards the engines
+#: refuse, not the suite.
+CHAIN_GRID = (3, 10, 32, 100, 316, 1_000)
 
-#: Closure component sizes. n(n-1)/2 derived rows: at 1,000, about 35 s and
-#: 0.5 GiB of Python memory per closure on v0.7.0 code (PostgreSQL 16);
-#: 5,000 would be 12.5 M rows and about 12 GiB.
+#: Closure component sizes. n(n-1)/2 derived rows: at 1,000, 500,500 rows
+#: and about 0.5 GiB of Python memory per closure on v0.7.0 code; 5,000
+#: would be 12.5 M rows and about 12 GiB.
 CLOSURE_GRID = (10, 32, 100, 316, 1_000)
 
-#: Branching factor of the balanced shape (depth 3 to 8 over GRID).
+#: Branching factor of the balanced shape (depth 4 to 9 over GRID).
 BRANCHING = 4
 
 #: Version of the extra_info / machine_info contract read by #112.
@@ -68,8 +74,8 @@ def budget() -> float:
 def rounds_for(elapsed: float) -> int:
     """Rounds that fit the budget, given the duration of one run.
 
-    At least one round, at most ``MAX_ROUNDS``: a 35 s closure runs once,
-    a sub-millisecond read runs ``MAX_ROUNDS`` times.
+    At least one round, at most ``MAX_ROUNDS``: a closure of half a million
+    rows runs once, a sub-millisecond read runs ``MAX_ROUNDS`` times.
     """
     return max(1, min(MAX_ROUNDS, math.ceil(budget() / max(elapsed, 1e-9))))
 

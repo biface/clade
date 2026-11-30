@@ -18,9 +18,9 @@
 # every save, O(n**3) rows written for one fixture; this order needs one
 # closure (none for `open`).
 #
-# Grid stops at n = 1,000 (decided on #111, 2026-11-30): 500,500 rows,
-# about 35 s and 0.5 GiB of Python memory per closure on v0.7.0 code
-# (PostgreSQL 16); n = 5,000 would be 12.5 M rows and about 12 GiB.
+# Grid stops at n = 1,000 (decided on #111, 2026-11-30): 500,500 rows and
+# about 0.5 GiB of Python memory per closure on v0.7.0 code; n = 5,000
+# would be 12.5 M rows and about 12 GiB.
 #
 # Refs: DD-018 (#88), DD-020 (#107), DD-006 (#6), #111
 # =============================================================================
