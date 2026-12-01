@@ -31,7 +31,15 @@
 # scalar field types (see _ALLOWED_FIELD_TYPES below), enforced by
 # clade.E002 (clade/checks.py) — not repeated here.
 #
-# Refs: DD-004 (#4), DD-005 (#5, amended 2026-08 — allowlist), #66, #109
+# Statement sizes
+# ---------------
+# Bulk inserts are split by clade._batching.insert_batch_size(): Django's
+# own limit on SQLite, the server's max_allowed_packet on MariaDB, one
+# statement on PostgreSQL. Reads of partners use subqueries, never a
+# literal list of keys (#128).
+#
+# Refs: DD-004 (#4), DD-005 (#5, amended 2026-08 — allowlist), DD-020 (#107),
+#       #66, #109, #128
 # =============================================================================
 
 from __future__ import annotations
@@ -40,8 +48,10 @@ from typing import TYPE_CHECKING, cast
 
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
-from django.db import models
+from django.db import models, router
 from django.db.models import Q
+
+from clade._batching import insert_batch_size
 
 if TYPE_CHECKING:
     from django.db.models import Model, QuerySet
@@ -409,7 +419,7 @@ def _sync_source_instance(
                 value=str(value),
             )
         )
-    Affinity.objects.bulk_create(rows)
+    _bulk_create_affinities(rows)
 
 
 def _sync_target_instance(
@@ -443,7 +453,7 @@ def _sync_target_instance(
 
     sources = source_model._default_manager.filter(**{rule.local_field: value})
 
-    Affinity.objects.bulk_create(
+    _bulk_create_affinities(
         [
             Affinity(
                 content_type_a=ct_source,
@@ -615,10 +625,11 @@ def _consented_pivot_content_type_ids(channel: str) -> set[int]:
 def _row_endpoints(row: Affinity) -> tuple[tuple[int, int], tuple[int, int]]:
     """Return the two ``(content_type_id, object_id)`` endpoints of *row*.
 
-    Same ``_id`` shadow-attribute / ``cast(int, ...)`` rationale as
-    ``_other_side`` above: django-stubs types the PK-typed attributes
-    (``object_id_a``/``object_id_b``) as their field class rather than
-    the plain ``int`` they hold at runtime.
+    The ``content_type_*_id`` shadow attributes are created by Django's
+    metaclass and invisible to django-stubs, which also types the PK-typed
+    attributes (``object_id_a``/``object_id_b``) as their field class
+    rather than the plain ``int`` they hold at runtime: hence the ignores
+    and the ``cast(int, ...)``.
     """
     ct_a_id = row.content_type_a_id  # type: ignore[reportAttributeAccessIssue]
     ct_b_id = row.content_type_b_id  # type: ignore[reportAttributeAccessIssue]
@@ -718,7 +729,7 @@ def _close_one_value(channel: str, value: str, pivot_content_type_ids: set[int])
                 is_derived=True,
             )
         )
-    Affinity.objects.bulk_create(to_create)
+    _bulk_create_affinities(to_create)
     return len(to_create)
 
 
@@ -905,19 +916,33 @@ class HeterogeneousAffinityError(Exception):
     """
 
 
-def _affinity_rows_for(node: Model, channel: str | None = None) -> QuerySet[Affinity]:
-    """Return the ``Affinity`` rows referencing *node*, on either side.
+def _rows_naming(
+    node: Model, ct_self: ContentType, side: str, channel: str | None
+) -> QuerySet[Affinity]:
+    """Return the ``Affinity`` rows holding *node* on *side* (``"a"``/``"b"``).
 
     Internal — callers use ``affinities_of()``/``affinities_of_grouped()``.
+    Unordered, so that it can serve in a ``UNION`` and as a subquery.
     """
-    ct_self = ContentType.objects.get_for_model(type(node))
     qs = Affinity.objects.filter(
-        Q(content_type_a=ct_self, object_id_a=node.pk)
-        | Q(content_type_b=ct_self, object_id_b=node.pk)
+        **{f"content_type_{side}": ct_self, f"object_id_{side}": node.pk}
     )
     if channel is not None:
         qs = qs.filter(channel=channel)
-    return qs
+    return qs.order_by()
+
+
+def _bulk_create_affinities(rows: list[Affinity]) -> None:
+    """Insert *rows* in statements sized by the backend (#128).
+
+    An empty list issues no query, as ``bulk_create([])`` does.
+    """
+    if not rows:
+        return
+    using = router.db_for_write(Affinity)
+    Affinity.objects.using(using).bulk_create(
+        rows, batch_size=insert_batch_size(Affinity, rows, using)
+    )
 
 
 def _default_manager(model: type[Model]):
@@ -932,18 +957,6 @@ def _model_label(model: type[Model]) -> str:
     as ``_default_manager`` above for the single ``# type: ignore``."""
     meta = model._meta  # type: ignore[reportAttributeAccessIssue]
     return meta.label
-
-
-def _other_side(row: Affinity, ct_self: ContentType, self_pk) -> tuple[int, int]:
-    """Return ``(content_type_id, object_id)`` for the side of *row*
-    that is *not* ``(ct_self, self_pk)``. Same ``_id`` shadow-attribute
-    rationale as the ``content_type_a_id`` comment further up this file.
-    """
-    ct_a_id = row.content_type_a_id  # type: ignore[reportAttributeAccessIssue]
-    ct_b_id = row.content_type_b_id  # type: ignore[reportAttributeAccessIssue]
-    if ct_a_id == ct_self.pk and row.object_id_a == self_pk:
-        return ct_b_id, cast(int, row.object_id_b)
-    return ct_a_id, cast(int, row.object_id_a)
 
 
 def _rule_target_model_for_channel(node: Model, channel: str) -> type[Model] | None:
@@ -971,21 +984,33 @@ def affinities_of_grouped(
     (single declaring source, or a ``channel`` narrowing to one rule),
     the dict has exactly one key. Empty dict if *node* has no Affinity
     rows (optionally, for *channel*).
+
+    One query finds the partner models (a ``UNION`` of the content types
+    on the other side of *node*'s rows). Each returned ``QuerySet`` selects
+    its partners through subqueries on ``Affinity``, never through a
+    literal list of keys: a group of any size is one parameter, so the
+    read cannot exceed a backend's variable or packet limit, and the
+    ``QuerySet`` stays lazy and chainable for the caller. Chunking the
+    key list instead (#128) would have meant a ``UNION`` of chunks, on
+    which callers could no longer filter or order.
     """
     ct_self = ContentType.objects.get_for_model(type(node))
-    rows = _affinity_rows_for(node, channel=channel)
+    as_a = _rows_naming(node, ct_self, "a", channel)
+    as_b = _rows_naming(node, ct_self, "b", channel)
 
-    partner_ids: dict[int, set[int]] = {}
-    for row in rows:
-        other_ct_id, other_id = _other_side(row, ct_self, node.pk)
-        partner_ids.setdefault(other_ct_id, set()).add(other_id)
+    partner_ct_ids = as_a.values_list("content_type_b", flat=True).union(
+        as_b.values_list("content_type_a", flat=True)
+    )
 
     result: dict[type[Model], QuerySet[Model]] = {}
-    for ct_id, ids in partner_ids.items():
+    for ct_id in sorted(set(partner_ct_ids)):
         partner_model = ContentType.objects.get_for_id(ct_id).model_class()
         if partner_model is None:
             continue  # Stale ContentType (model removed) — skip defensively.
-        result[partner_model] = _default_manager(partner_model).filter(pk__in=ids)
+        partners = Q(
+            pk__in=as_a.filter(content_type_b=ct_id).values("object_id_b")
+        ) | Q(pk__in=as_b.filter(content_type_a=ct_id).values("object_id_a"))
+        result[partner_model] = _default_manager(partner_model).filter(partners)
     return result
 
 

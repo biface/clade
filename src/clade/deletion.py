@@ -19,8 +19,10 @@
 #     class Department(CladeNode):
 #         parent = descent(on_delete=ADOPT)
 #
-# Refs: DD-014 (#41), DD-020 (#107), #43, #108, #116
+# Refs: DD-014 (#41), DD-020 (#107), #43, #108, #116, #128
 # =============================================================================
+
+from clade._batching import in_chunks
 
 
 class _AdoptCallable:
@@ -46,9 +48,10 @@ class _AdoptCallable:
         grandparent instead would leave a foreign key to a deleted row
         when a node and its descendant are deleted together.
 
-        The parents of the deleted nodes are read from the database in a
-        single query, never from the in-memory instances, which may be
-        stale.
+        The parents of the deleted nodes are read from the database, never
+        from the in-memory instances, which may be stale: one query per
+        chunk of keys, chunks sized by the backend (#128), so that a large
+        deleted batch never exceeds its variable or packet limit.
         """
         if not sub_objs:
             return
@@ -60,11 +63,13 @@ class _AdoptCallable:
             if issubclass(collected_model, model)
             for obj in objs
         }
-        parent_of = dict(
-            model._default_manager.using(using)
-            .filter(pk__in=doomed)
-            .values_list("pk", field.attname)
-        )
+        parent_of: dict = {}
+        for chunk in in_chunks(list(doomed), using):
+            parent_of.update(
+                model._default_manager.using(using)
+                .filter(pk__in=chunk)
+                .values_list("pk", field.attname)
+            )
 
         groups: dict = {}
         for obj in sub_objs:
