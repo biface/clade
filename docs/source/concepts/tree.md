@@ -221,6 +221,31 @@ Two checks run with `manage.py check`:
   silently use it.
 
 (deletion-strategies)=
+## Moving a node
+
+Assign a new parent and save: the node and its whole subtree get their new
+paths in the same transaction.
+
+```python
+node.parent = new_parent
+node.save()
+```
+
+A node cannot be moved under itself or under one of its descendants: the
+tree would lose its root and the `parent` keys would form a cycle.
+`save()` refuses such a move with `ValueError` before writing anything, so
+a transaction of your own stays usable after catching it. `full_clean()`
+reports the same refusal as a `ValidationError` on `parent`, which forms
+built on the model display next to the field.
+
+The check reads the paths as stored, not those of the instance in memory:
+an instance loaded before one of its ancestors moved is checked, and moves
+its subtree, correctly.
+
+Only `save()` maintains paths and refuses cycles. `QuerySet.update()`,
+`bulk_update()` and raw SQL send no signal: a parent changed that way
+leaves the paths of the moved subtree unchanged and is not checked.
+
 ## Deletion strategies
 
 Deleting a node with children raises a question Clade doesn't answer for

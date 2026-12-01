@@ -8,14 +8,17 @@
 #   #46  instance convenience methods
 #   #60  extended kinship instance methods
 #   #116 field factories, transactional save
+#   #126 reparent cycle guard, clean()
 # =============================================================================
 
 from __future__ import annotations
 
+from django.core.exceptions import ValidationError
 from django.db import models, router, transaction
 
 from clade.fields import descent, lineage
 from clade.managers import NodeManager
+from clade.signals import guarded_save, parent_cycle_message
 
 
 class CladeNode(models.Model):
@@ -52,6 +55,12 @@ class CladeNode(models.Model):
     by the length guard (``clade.fields.PathLengthError``) rolls the save
     back; inside a caller's transaction, it marks that transaction for
     rollback, as any database error would.
+
+    A parent that is the node itself or one of its descendants is refused
+    before the transaction: ``save()`` raises ``ValueError`` and
+    ``clean()`` reports a ``ValidationError`` on ``parent``. Only
+    ``save()`` is guarded: ``QuerySet.update()``, ``bulk_update()`` and
+    raw SQL bypass it, as they bypass path maintenance.
 
     Manager
     -------
@@ -105,16 +114,38 @@ class CladeNode(models.Model):
         by the path maintenance (such as ``PathLengthError``) would leave
         the node saved with an empty or stale path. ``savepoint=False``
         adds no query inside an existing transaction.
+
+        A parent that is the node itself or one of its descendants is
+        refused with ``ValueError`` before the transaction is entered:
+        nothing is written, and a caller's transaction is not marked for
+        rollback. The stored paths read for this check are the ones the
+        path maintenance uses, so the check costs no query.
         """
         using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
-        # django-stubs types atomic() as a context manager; without the
-        # stubs it is inferred from its dual decorator/context-manager body.
-        with transaction.atomic(  # type: ignore[reportGeneralTypeIssues]
-            using=using, savepoint=False
-        ):
-            super().save(*args, **kwargs)
+        with guarded_save(self, using):
+            # django-stubs types atomic() as a context manager; without the
+            # stubs it is inferred from its dual decorator/context-manager body.
+            with transaction.atomic(  # type: ignore[reportGeneralTypeIssues]
+                using=using, savepoint=False
+            ):
+                super().save(*args, **kwargs)
 
     save.alters_data = True  # type: ignore[attr-defined]
+
+    def clean(self) -> None:
+        """Refuse a parent that is the node itself or one of its descendants.
+
+        Reported as a ``ValidationError`` on ``parent`` (code
+        ``parent_cycle``), with the message ``save()`` raises as
+        ``ValueError``.
+        """
+        super().clean()
+        using = router.db_for_write(type(self), instance=self)
+        message = parent_cycle_message(self, using)
+        if message is not None:
+            raise ValidationError(
+                {"parent": ValidationError(message, code="parent_cycle")}
+            )
 
     # ── Instance convenience methods (#46) ────────────────────────────────────
 
