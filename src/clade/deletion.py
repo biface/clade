@@ -14,17 +14,12 @@
 # Usage::
 #
 #     from clade.deletion import ADOPT
+#     from clade.fields import descent
 #
 #     class Department(CladeNode):
-#         parent = models.ForeignKey(
-#             'self',
-#             null=True,
-#             blank=True,
-#             on_delete=ADOPT,
-#             related_name='children',
-#         )
+#         parent = descent(on_delete=ADOPT)
 #
-# Refs: DD-014 (#41), #43, #108
+# Refs: DD-014 (#41), DD-020 (#107), #43, #108, #116
 # =============================================================================
 
 

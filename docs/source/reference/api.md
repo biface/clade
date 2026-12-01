@@ -46,6 +46,15 @@ narrative guides ({doc}`../concepts/tree`, {doc}`../concepts/kinship`,
 .. autoclass:: clade.fields.ConditionalAlterField
    :members:
    :show-inheritance:
+
+.. autofunction:: clade.fields.lineage
+
+.. autofunction:: clade.fields.descent
+
+.. autofunction:: clade.fields.get_path_field
+
+.. autoexception:: clade.fields.PathLengthError
+   :show-inheritance:
 ```
 
 ## Affinity

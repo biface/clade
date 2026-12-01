@@ -31,9 +31,12 @@ class Department(CladeNode):
 own migrations, and no shared state with any other model in your project.
 Everything hierarchy-related — the `parent` field, the `path` field, query
 methods, path maintenance on save and delete — comes from `CladeNode` and its
-manager. You never define or touch `parent`/`path` yourself unless you need
-custom `on_delete` behaviour (see [Deletion strategies](#deletion-strategies)
-below).
+manager. You never write `parent`/`path` yourself: when a model needs
+something else than the defaults, it redeclares the field with one of the
+two factories `CladeNode` uses, `descent()` for `parent` (to choose the
+`on_delete` behaviour, see [Deletion strategies](#deletion-strategies)) and
+`lineage()` for `path` (to choose its length or its name, see
+[Path length, depth and renaming](#path-length)).
 
 ## How the path is stored: Materialized Path
 
@@ -92,6 +95,120 @@ tree support when it's available (PostgreSQL + `ltree`), and fall back to a
 pure-Django implementation that still gives correct, single-query behaviour
 everywhere else.
 
+(path-length)=
+## Path length, depth and renaming
+
+### Length is the setting, depth follows
+
+The path field holds at most `max_length` characters: 255 by default. How
+deep a tree can go depends on that length *and* on the width of the primary
+keys: a path of `L` characters made of `d`-digit keys holds
+`(L + 1) // (d + 1)` levels.
+
+| Widest key | Digits | Levels with 255 | Levels with 1,024 |
+|---|---|---|---|
+| 999 | 3 | 64 | 256 |
+| 99,999 | 5 | 42 | 170 |
+| 9,999,999 | 7 | 32 | 128 |
+| `BigAutoField` ceiling | 19 | 12 | 51 |
+
+The figures assume every key on the path has the widest width: a real tree,
+whose older nodes have shorter keys, goes deeper. A model that needs more
+depth redeclares its path field with a longer length:
+
+```python
+from clade.fields import lineage
+
+
+class Department(CladeNode):
+    name = models.CharField(max_length=255)
+    path = lineage(max_length=1024)
+```
+
+The length is set per model, never globally. On an existing model, changing
+it is an ordinary migration (`AlterField`): nothing on PostgreSQL, where the
+column type stays `ltree`; a table rebuild on SQLite; a `MODIFY` of the
+column on MariaDB. A model that redefines nothing keeps 255 characters and
+gets no migration from this feature.
+
+### The engines set their own ceilings
+
+`max_length` is the length clade allows; the engine may reach its own limit
+first. Those limits depend on the engine, its version and its configuration,
+so check them in the engine's documentation when you raise `max_length`
+well above the default:
+
+- **PostgreSQL** ignores `max_length` on the `ltree` column. The ceiling
+  comes from the B-tree index on the path field, whose entries have a
+  maximum size: past it, PostgreSQL refuses the row.
+- **MariaDB** limits the length of an index key. An indexed path field
+  longer than that limit is created without error, but its index silently
+  covers a prefix of the path only: lookups stay correct, the index is less
+  selective on very long paths.
+- **SQLite** stores any length.
+
+### clade refuses a path that does not fit
+
+When a computed path would exceed `max_length`, clade raises
+`clade.fields.PathLengthError` instead of leaving the outcome to the engine
+(SQLite would store the path, MariaDB in strict mode would refuse it, in
+non-strict mode truncate it). The check runs before any path is written, on
+creation and on reparenting, for the moved node and for every node of its
+subtree. Deleting with `ADOPT` only shortens paths and is never refused.
+
+The same rule applies on PostgreSQL, although `ltree` itself would store the
+longer path: the declared length is part of the model, and a model behaves
+the same way on every engine.
+
+`PathLengthError` is a subclass of `django.db.DataError`, the error Django
+raises when an engine refuses a value too long for its column. Its message
+gives the model, the key, the depth, the length and the field to redeclare;
+the attributes `model`, `pk`, `path`, `max_length` and `field_name` carry
+the same information.
+
+`CladeNode.save()` runs inside a transaction (`transaction.atomic` with
+`savepoint=False`), so that the path maintenance belongs to the same
+transaction as the node's own write: a refused save leaves nothing behind,
+neither a new node with an empty path nor a moved node with a stale one.
+Inside a transaction of your own, the refusal marks that transaction for
+rollback, as any database error would.
+
+### Renaming the path field
+
+The path field may have another name. Remove the inherited field, declare
+`lineage()` under the new name, and order on it:
+
+```python
+class Department(CladeNode):
+    name = models.CharField(max_length=255)
+    path = None
+    trail = lineage()
+
+    class Meta(CladeNode.Meta):
+        ordering = ["trail"]
+```
+
+clade finds the field whatever its name: it is the model's only
+`LtreeField`, returned by `clade.fields.get_path_field(model)`. Querying,
+path maintenance and deletion all go through that resolver. The `parent`
+field keeps its name.
+
+### System checks
+
+Two checks run with `manage.py check`:
+
+- **`clade.W001`** (warning) — the path field lacks `blank=True`,
+  `editable=False` or `db_index=True`, or `parent` is not a nullable,
+  blank foreign key to the model itself. The check looks at these
+  attributes only: a hand-written field that has them passes, whatever its
+  length, name, `on_delete` or `related_name`. Redeclaring the field with
+  `lineage()` or `descent()` always satisfies it.
+- **`clade.E004`** (error) — the path field is renamed but `Meta.ordering`
+  still names `"path"`, usually because `Meta` inherits from
+  `CladeNode.Meta`. Django also reports `models.E015` when no field is
+  called `path`; when another field has that name, the ordering would
+  silently use it.
+
 (deletion-strategies)=
 ## Deletion strategies
 
@@ -108,18 +225,17 @@ are provided for the `parent` foreign key, so you choose per model:
 
 ```python
 from clade.deletion import ADOPT
+from clade.fields import descent
 
 
 class Department(CladeNode):
     name = models.CharField(max_length=255)
-    parent = models.ForeignKey(
-        "self",
-        null=True,
-        blank=True,
-        on_delete=ADOPT,
-        related_name="children",
-    )
+    parent = descent(on_delete=ADOPT)
 ```
+
+`descent()` returns the same nullable foreign key to the model itself that
+`CladeNode` declares, with the `on_delete` behaviour you choose
+(`related_name` stays `"children"` unless you pass another one).
 
 `ADOPT` is implemented as a proper `on_delete` callable — the same mechanism
 Django uses for `CASCADE` and `SET_NULL` — rather than as an override of

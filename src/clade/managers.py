@@ -25,21 +25,22 @@
 #
 # LtreeField detection
 # --------------------
-# NodeQuerySet locates the LtreeField dynamically via _path_field().
-# This allows CladeNode subclasses to rename the field without breaking
-# clade. Exactly one LtreeField per model is enforced at runtime.
+# NodeQuerySet locates the LtreeField through get_path_field(), the
+# resolver shared with the path-maintenance signals (DD-020, #116). This
+# allows CladeNode subclasses to rename the field without breaking clade.
+# Exactly one LtreeField per model is enforced at runtime.
 #
-# Refs: DD-003 (#3), DD-013 (#40), DD-015, DD-016 (#56), #45
+# Refs: DD-003 (#3), DD-013 (#40), DD-015, DD-016 (#56), DD-020 (#107), #45,
+#       #116
 # =============================================================================
 
 from __future__ import annotations
 
-from django.core.exceptions import ImproperlyConfigured
 from django.db import connection, models
 from django.db.models import Value
 from django.db.models.functions import Length, Replace
 
-from clade.fields import LtreeField, NLevel
+from clade.fields import LtreeField, NLevel, get_path_field
 
 
 class NodeQuerySet(models.QuerySet):
@@ -48,27 +49,14 @@ class NodeQuerySet(models.QuerySet):
     # ── LtreeField detection ──────────────────────────────────────────────────
 
     def _path_field(self) -> LtreeField:
-        """Return the unique LtreeField on this model.
+        """Return the path field of this model (``get_path_field()``).
 
-        Locates the field dynamically so that CladeNode subclasses may
-        rename it without breaking clade. Raises ``ImproperlyConfigured``
-        if zero or more than one LtreeField is found.
+        The field may be renamed in CladeNode subclasses. Raises
+        ``ImproperlyConfigured`` if the model has zero or more than one
+        ``LtreeField``.
         """
         assert self.model is not None  # noqa: S101
-        ltree_fields = [
-            f for f in self.model._meta.get_fields() if isinstance(f, LtreeField)
-        ]
-        if len(ltree_fields) == 0:
-            raise ImproperlyConfigured(
-                f"{self.model.__name__} has no LtreeField. "
-                "CladeNode subclasses must not remove the path field."
-            )
-        if len(ltree_fields) > 1:
-            raise ImproperlyConfigured(
-                f"{self.model.__name__} has multiple LtreeField instances. "
-                "Only one LtreeField is allowed per CladeNode subclass."
-            )
-        return ltree_fields[0]  # type: ignore[return-value]
+        return get_path_field(self.model)
 
     # ── Traversal ─────────────────────────────────────────────────────────────
 

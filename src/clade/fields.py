@@ -26,14 +26,32 @@
 #                     Used whenever a LtreeField is involved in a migration,
 #                     so that SQLite and other backends are unaffected.
 #
-# Refs: DD-003 (#3), DD-013 (#40), DD-015 (#51), DD-016 (#56)
+# lineage(), descent()
+#                     Field factories returning the canonical path field and
+#                     the canonical ``parent`` foreign key of CladeNode. The
+#                     defaults deconstruct exactly as the fields CladeNode
+#                     declared by hand up to v0.7.0: no migration for a
+#                     model that redefines nothing (DD-020).
+#
+# get_path_field()    Single resolver of a model's path field, cached per
+#                     model. Used by NodeQuerySet, the path-maintenance
+#                     signals and the checks, so that the path field may be
+#                     renamed (DD-020).
+#
+# PathLengthError     Raised when a computed path exceeds the path field's
+#                     max_length (DD-020).
+#
+# Refs: DD-003 (#3), DD-013 (#40), DD-015 (#51), DD-016 (#56), DD-020 (#107),
+#       #116
 # =============================================================================
 
 from __future__ import annotations
 
-from typing import Literal
+import functools
+from typing import Any, Literal
 
-from django.db import migrations, models
+from django.core.exceptions import ImproperlyConfigured
+from django.db import DataError, migrations, models
 from django.db.models import Lookup
 
 
@@ -53,13 +71,14 @@ class LtreeField(models.CharField):
     plain ``VARCHAR``.
 
     Exactly one ``LtreeField`` is allowed per ``CladeNode`` subclass.
-    ``NodeQuerySet`` locates it dynamically via ``_meta.get_fields()``
-    so the field may be renamed in subclasses without breaking clade.
+    clade locates it through ``get_path_field()``, so the field may be
+    renamed in subclasses without breaking clade.
 
     Usage
     -----
-    Declared once on ``CladeNode.path`` — managed by the module.
-    Do not instantiate directly in user code.
+    Declared on ``CladeNode.path`` through ``lineage()``. To change the
+    length or the name of the path field, redeclare it with ``lineage()``
+    rather than instantiating ``LtreeField`` by hand (``clade.W001``).
     """
 
     def db_type(self, connection) -> str:
@@ -252,3 +271,169 @@ class ConditionalAlterField(migrations.AlterField):
         """Return a human-readable description for ``showmigrations``."""
         vendors = ", ".join(self.vendors)
         return f"{super().describe()} (conditional on: {vendors})"
+
+
+# =============================================================================
+# Field factories, path field resolver and path-length error (DD-020, #116).
+#
+# The path length is the setting, per model, never the depth: depth capacity
+# depends on the width of the primary keys, while the database constrains
+# the length. With L characters and d-digit keys a path holds
+# (L + 1) // (d + 1) levels: 64 up to key 999 and 12 at the BigAutoField
+# ceiling with the default 255.
+# =============================================================================
+
+_PATH_HELP_TEXT = (
+    "Dot-separated ancestor PK chain (e.g. '1.2.4'). "
+    "Managed by the module — do not write directly."
+)
+
+
+def lineage(*, max_length: int = 255) -> LtreeField:
+    """Return the canonical path field of a ``CladeNode`` model.
+
+    ``CladeNode`` declares ``path = lineage()``. A model that needs longer
+    paths redeclares the field with another length; nothing else about the
+    field can be changed::
+
+        class Department(CladeNode):
+            path = lineage(max_length=1024)
+
+    The field may also be renamed: remove the inherited one and declare the
+    factory under another name, then order on that name::
+
+        class Department(CladeNode):
+            path = None
+            trail = lineage()
+
+            class Meta(CladeNode.Meta):
+                ordering = ["trail"]
+
+    With the default length the field deconstructs exactly as the field
+    ``CladeNode`` declared up to v0.7.0, so existing models get no
+    migration.
+
+    Args:
+        max_length: Maximum path length in characters. Enforced by clade on
+            every engine (see ``PathLengthError``), including PostgreSQL
+            where the ``ltree`` column itself ignores it.
+
+    Returns:
+        A new, unbound ``LtreeField``.
+    """
+    return LtreeField(
+        max_length=max_length,
+        blank=True,
+        editable=False,
+        db_index=True,
+        verbose_name="materialized path",
+        help_text=_PATH_HELP_TEXT,
+    )
+
+
+def descent(
+    *,
+    on_delete: Any = models.CASCADE,
+    related_name: str = "children",
+) -> models.ForeignKey:
+    """Return the canonical ``parent`` foreign key of a ``CladeNode`` model.
+
+    ``CladeNode`` declares ``parent = descent()``. A model that re-parents
+    children on deletion redeclares it with ``ADOPT``::
+
+        from clade.deletion import ADOPT
+
+        class Department(CladeNode):
+            parent = descent(on_delete=ADOPT)
+
+    The field keeps the name ``parent``. With the defaults it deconstructs
+    exactly as the field ``CladeNode`` declared up to v0.7.0.
+
+    Args:
+        on_delete: ``CASCADE`` (default) or ``clade.deletion.ADOPT``.
+        related_name: Reverse accessor of the children (default
+            ``"children"``).
+
+    Returns:
+        A new, unbound nullable ``ForeignKey`` to the model itself.
+    """
+    return models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=on_delete,
+        related_name=related_name,
+        verbose_name="parent",
+    )
+
+
+@functools.cache
+def get_path_field(model: type[models.Model]) -> LtreeField:
+    """Return the path field of a ``CladeNode`` model.
+
+    The path field is the model's only ``LtreeField``, whatever its name.
+    The result is cached per model class; call it once the app registry is
+    ready.
+
+    Args:
+        model: A concrete ``CladeNode`` subclass.
+
+    Returns:
+        The model's ``LtreeField``.
+
+    Raises:
+        ImproperlyConfigured: The model has no ``LtreeField``, or more than
+            one.
+    """
+    meta = model._meta  # type: ignore[reportAttributeAccessIssue]
+    ltree_fields = [f for f in meta.fields if isinstance(f, LtreeField)]
+    if not ltree_fields:
+        raise ImproperlyConfigured(
+            f"{model.__name__} has no LtreeField. "
+            "CladeNode subclasses must not remove the path field."
+        )
+    if len(ltree_fields) > 1:
+        raise ImproperlyConfigured(
+            f"{model.__name__} has multiple LtreeField instances. "
+            "Only one LtreeField is allowed per CladeNode subclass."
+        )
+    return ltree_fields[0]
+
+
+class PathLengthError(DataError):
+    """A computed path is longer than the path field's ``max_length``.
+
+    Raised by clade before any path is written, on every engine: SQLite
+    would store the path, MariaDB in strict mode would refuse it, MariaDB
+    in non-strict mode would truncate it, and PostgreSQL's ``ltree`` column
+    ignores ``max_length`` altogether. ``CladeNode.save()`` runs inside a
+    transaction, so the node's own write is rolled back with the refusal.
+
+    A subclass of ``django.db.DataError``, the error Django raises when an
+    engine refuses a value too long for its column.
+
+    Attributes:
+        model: The model of the node whose path is too long.
+        pk: Primary key of that node.
+        path: The refused path.
+        max_length: The path field's ``max_length``.
+        field_name: The path field's name.
+    """
+
+    def __init__(
+        self, model: type[models.Model], pk: Any, path: str, field: LtreeField
+    ) -> None:
+        self.model = model
+        self.pk = pk
+        self.path = path
+        self.max_length = field.max_length
+        self.field_name = field.name
+        depth = path.count(".") + 1
+        label = model._meta.label  # type: ignore[reportAttributeAccessIssue]
+        super().__init__(
+            f"The path of {label} pk={pk} would be {len(path)} "
+            f"characters at depth {depth}, over max_length={field.max_length} "
+            f"of its path field {field.name!r}. Declare a longer path field on "
+            f"{model.__name__}: {field.name} = lineage(max_length=...) "
+            "(clade.fields.lineage)."
+        )
