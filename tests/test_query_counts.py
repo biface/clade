@@ -39,7 +39,10 @@
 # the first ``get_for_model`` of a test costs one query, depending on test
 # order. A warm cache is also the steady state of a running application.
 #
-# Refs: DD-020 (#107), #110
+# Affinity INSERT batches follow clade._batching.insert_batch_size() since
+# #128; MariaDB's max_allowed_packet is read once by the autouse fixture.
+#
+# Refs: DD-020 (#107), #110, #128
 # =============================================================================
 
 import math
@@ -50,6 +53,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.db import connection
 from django.db.models.sql.constants import GET_ITERATOR_CHUNK_SIZE
 
+from clade._batching import insert_batch_size, max_allowed_packet
 from clade.affinity import Affinity, _recompute_shared_closure
 from tests.models import (
     AdoptNode,
@@ -66,24 +70,30 @@ SIZES = [10, pytest.param(1000, marks=pytest.mark.scale, id="1000")]
 
 @pytest.fixture(autouse=True)
 def warm_content_types(db):
-    """Make ContentType lookups free and order-independent."""
+    """Make ContentType lookups free and order-independent.
+
+    Also reads MariaDB's ``max_allowed_packet`` once (#128): clade caches
+    it per connection, and the first bulk insert of a session would
+    otherwise count one more query in whichever test runs first.
+    """
     ContentType.objects.clear_cache()
     for model in apps.get_app_config("tests").get_models():
         ContentType.objects.get_for_model(model)
     ContentType.objects.get_for_model(Affinity)
+    max_allowed_packet()
 
 
 def affinity_insert_batches(rows):
-    """Number of INSERT statements ``bulk_create`` issues for *rows* rows.
+    """Number of INSERT statements clade issues for *rows* Affinity rows.
 
-    Mirrors ``QuerySet._batched_insert``: the backend caps the batch size
-    from the fields written (the primary key excluded).
+    clade passes ``batch_size=insert_batch_size(...)`` (#128): Django's
+    own limit on SQLite, the server's ``max_allowed_packet`` on MariaDB,
+    one statement on PostgreSQL. The sizes themselves are checked against
+    the backend in tests/test_batching.py.
     """
     if rows == 0:
         return 0
-    fields = [f for f in Affinity._meta.concrete_fields if not f.primary_key]
-    batch = max(connection.ops.bulk_batch_size(fields, [None] * rows), 1)
-    return math.ceil(rows / batch)
+    return math.ceil(rows / insert_batch_size(Affinity, [None] * rows))
 
 
 def cascade_fk_nulling(model, rows):
