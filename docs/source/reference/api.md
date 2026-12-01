@@ -57,6 +57,13 @@ narrative guides ({doc}`../concepts/tree`, {doc}`../concepts/kinship`,
    :show-inheritance:
 ```
 
+### Lookups
+
+```{eval-rst}
+.. autoclass:: clade.fields.DescendsFrom
+   :show-inheritance:
+```
+
 ## Affinity
 
 ### Declaration

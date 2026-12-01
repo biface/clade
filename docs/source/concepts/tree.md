@@ -55,8 +55,8 @@ ancestors, descendants, and depth-ordering resolve in a **single SQL query**,
 with no recursive CTEs and no walking the tree in Python:
 
 ```python
-# Descendants of a node
-Category.objects.filter(path__startswith=node.path + ".")
+# Descendants of a node (the node itself excluded)
+Category.objects.filter(path__descends_from=node.path)
 
 # Ancestors of a node
 parts = node.path.split(".")
@@ -69,6 +69,17 @@ Category.objects.order_by("path")
 The path is maintained automatically: creating or moving a node recalculates
 its own path, and moving a node with descendants cascades the update to the
 whole subtree — you never edit `path` by hand.
+
+`descends_from` is a lookup clade registers on the path field. It selects
+every node strictly below the given path and is served by the path field's
+index on every backend: a range on the path (`>= "1.2."` and `< "1.2/"`,
+`/` being the character right after `.`) on SQLite and MariaDB, the `ltree`
+operator `<@` on PostgreSQL, indexed once the opt-in GiST index is in place.
+A prefix match such as `path__startswith=node.path + "."` returns the same
+rows but compiles to `LIKE`, which none of the three engines serves from the
+index. `NodeQuerySet.descendants_of()` and the path maintenance use
+`descends_from`. PostgreSQL also offers `descendant_of`, its inclusive,
+PostgreSQL-only counterpart (the node itself included).
 
 ## One format, two backends
 
@@ -85,7 +96,7 @@ without changing your code:
 `LtreeField` is a small custom field (`clade/fields.py`) that extends
 `CharField` and only overrides how it reports its column type: `ltree` on
 PostgreSQL, ordinary `VARCHAR` everywhere else. Because the two are
-API-compatible, the queries above — `path__startswith`, `path__in`,
+API-compatible, the queries above — `path__descends_from`, `path__in`,
 `order_by("path")` — work unchanged regardless of which backend is
 running underneath. Moving a project from SQLite to PostgreSQL is a schema
 migration on `path`'s column type; nothing in your query code changes.

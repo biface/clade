@@ -19,7 +19,10 @@
 # Using sender-specific connections via dispatch_uid prevents duplicate
 # handler registration when the app is reloaded (e.g. in tests).
 #
-# Refs: DD-013 (#40), DD-014 (#41), DD-020 (#107), #44, #116
+# Subtrees are selected with the descends_from lookup, served by the path
+# field's index on every backend (#125).
+#
+# Refs: DD-013 (#40), DD-014 (#41), DD-020 (#107), #44, #116, #125
 # =============================================================================
 
 from clade.fields import LtreeField, PathLengthError, get_path_field
@@ -67,7 +70,7 @@ def _plan_subtree_paths(
     name: str = field.name  # type: ignore[assignment]
 
     descendants = (
-        model._default_manager.filter(**{f"{name}__startswith": old_prefix})
+        model._default_manager.filter(**{f"{name}__descends_from": old_root_path})
         .order_by(name)
         .values_list("pk", name)
     )
@@ -135,7 +138,7 @@ def on_cladenode_delete(sender, instance, **kwargs) -> None:
     # All formerly-descendant nodes have stale paths.
     stale = list(
         sender._default_manager.filter(
-            **{f"{name}__startswith": instance_path + "."}
+            **{f"{name}__descends_from": instance_path}
         ).order_by(name)
     )
     for node in stale:

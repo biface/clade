@@ -3,14 +3,15 @@
 #
 # LtreeField          Stores the materialized path as PostgreSQL ltree on
 #                     PostgreSQL, and as VARCHAR on all other backends.
-#                     API and query patterns (startswith, path__in) are
+#                     API and query patterns (descends_from, path__in) are
 #                     identical across backends — only the DDL differs.
 #
 #                     Registers two PostgreSQL-native lookups:
-#                       - descendant_of  →  path <@ rhs
+#                       - descendant_of  →  path <@ rhs   (inclusive)
 #                       - ancestor_of    →  path @> rhs
-#                     These lookups are used exclusively by NodeQuerySet
-#                     on PostgreSQL. They are never called on other backends.
+#                     and one portable, public lookup (#125):
+#                       - descends_from  →  strictly below rhs, served by
+#                                           the path index on every backend
 #
 # NLevel              PostgreSQL-native ltree nlevel(path) expression —
 #                     returns the number of labels (depth) in a path.
@@ -53,14 +54,15 @@ from typing import Any, Literal
 from django.core.exceptions import ImproperlyConfigured
 from django.db import DataError, migrations, models
 from django.db.models import Lookup
+from django.db.models.functions import Concat
 
 
 class LtreeField(models.CharField):
     """Materialized path field — ltree on PostgreSQL, VARCHAR elsewhere.
 
-    Extends ``CharField`` so that all Django ORM lookups (``startswith``,
-    ``in``, ``exact``) work transparently on every backend without
-    modification to ``NodeQuerySet``.
+    Extends ``CharField`` so that the usual Django ORM lookups (``in``,
+    ``exact``) work transparently on every backend. Subtrees are selected
+    with the portable ``descends_from`` lookup.
 
     On PostgreSQL, ``db_type()`` returns ``"ltree"``, enabling:
 
@@ -130,10 +132,10 @@ class LtreeField(models.CharField):
 
 
 class DescendantOf(Lookup):
-    """PostgreSQL ltree lookup: path <@ rhs (path is descendant of rhs).
+    """PostgreSQL ltree lookup: path <@ rhs (path is rhs or below it).
 
-    Used by ``NodeQuerySet.descendants_of()`` on PostgreSQL only.
-    Never call this lookup directly — use ``NodeQuerySet`` instead.
+    Inclusive and PostgreSQL only. Since v0.8.0, clade's own subtree
+    filters use the portable, strict ``descends_from`` lookup instead.
     """
 
     lookup_name = "descendant_of"
@@ -159,8 +161,71 @@ class AncestorOf(Lookup):
         return f"{lhs} @> {rhs}", lhs_params + rhs_params
 
 
+# =============================================================================
+# DescendsFrom — portable, index-friendly strict-descendant lookup (#125).
+#
+# The strict, portable mirror of ``descendant_of``: ``path__descends_from=P``
+# selects every node strictly below P, P itself excluded.
+#
+#   SQLite, MariaDB  path >= 'P.' AND path < 'P/'
+#   PostgreSQL       path <@ P AND path <> P
+#
+# '/' is the character right after '.', so the half-open range holds exactly
+# the paths that start with 'P.': a key sharing P's digits ('10' for '1') is
+# outside. Unlike ``LIKE 'P.%'``, which no engine served from the index, a
+# range is an index search on SQLite and an index range scan on MariaDB, with
+# the same result under MariaDB's case- and accent-insensitive collations
+# (paths hold digits and dots only). On PostgreSQL, ``<@`` is served by the
+# GiST index of #117.
+# =============================================================================
+
+
+class DescendsFrom(Lookup):
+    """Lookup ``descends_from``: the path lies strictly below *rhs*.
+
+    Portable across backends and served by the path field's index. The
+    right-hand side is a path (``"1.2"``) or an expression yielding one
+    (``OuterRef("path")``, ``F(...)``)::
+
+        Department.objects.filter(path__descends_from="1.2")
+
+    ``NodeQuerySet.descendants_of()`` and every subtree filter of clade use
+    it. It is the strict mirror of ``descendant_of`` (PostgreSQL only,
+    inclusive).
+    """
+
+    lookup_name = "descends_from"
+
+    def as_sql(self, compiler, connection):
+        lhs, lhs_params = self.process_lhs(compiler, connection)
+        if connection.vendor == "postgresql":
+            rhs, rhs_params = self.process_rhs(compiler, connection)
+            return (
+                f"({lhs} <@ {rhs} AND {lhs} <> {rhs})",
+                (*lhs_params, *rhs_params, *lhs_params, *rhs_params),
+            )
+        if hasattr(self.rhs, "as_sql"):
+            # Expression: build both bounds in SQL. A plain value takes the
+            # branch below, so the planner sees two constants.
+            lower, lower_params = compiler.compile(
+                Concat(self.rhs, models.Value("."), output_field=self.lhs.output_field)
+            )
+            upper, upper_params = compiler.compile(
+                Concat(self.rhs, models.Value("/"), output_field=self.lhs.output_field)
+            )
+        else:
+            path = str(self.rhs)
+            lower, lower_params = "%s", (path + ".",)
+            upper, upper_params = "%s", (path + "/",)
+        return (
+            f"({lhs} >= {lower} AND {lhs} < {upper})",
+            (*lhs_params, *lower_params, *lhs_params, *upper_params),
+        )
+
+
 LtreeField.register_lookup(DescendantOf)
 LtreeField.register_lookup(AncestorOf)
+LtreeField.register_lookup(DescendsFrom)
 
 
 # =============================================================================

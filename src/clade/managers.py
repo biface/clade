@@ -18,7 +18,7 @@
 #
 #   Other        Uses portable Django ORM queries:
 #                  ancestors_of  → path__in=[list of ancestor paths]
-#                  descendants_of → path__startswith=node.path + "."
+#                  descendants_of → path__descends_from=node.path (#125)
 #
 # The dispatch is transparent to the caller — the public API is identical
 # on all backends. The developer never interacts with connection.vendor.
@@ -92,11 +92,9 @@ class NodeQuerySet(models.QuerySet):
     def descendants_of(self, node):
         """Return all descendants of *node* (children, grandchildren, …).
 
-        On PostgreSQL, uses the native ltree ``<@`` operator via the
-        ``descendant_of`` lookup registered on ``LtreeField``.
-
-        On other backends, uses a prefix search on the path field —
-        single SQL statement.
+        Uses the portable ``descends_from`` lookup: ltree ``<@`` on
+        PostgreSQL, an index-friendly range on the path elsewhere — single
+        SQL statement on every backend (#125).
 
         Returns an **unordered** QuerySet; call ``.order_by(field_name)``
         for depth-first ordering.
@@ -108,11 +106,7 @@ class NodeQuerySet(models.QuerySet):
         node_path = getattr(node, field_name)
         if not node_path:
             return self.none()
-        if connection.vendor == "postgresql":
-            return self.filter(**{f"{field_name}__descendant_of": node_path}).exclude(
-                pk=node.pk
-            )
-        return self.filter(**{f"{field_name}__startswith": node_path + "."})
+        return self.filter(**{f"{field_name}__descends_from": node_path})
 
     def siblings_of(self, node):
         """Return nodes sharing the same parent as *node*.
@@ -204,30 +198,22 @@ class NodeQuerySet(models.QuerySet):
             node_path if degree == 1 else ".".join(parts[: len(parts) - (degree - 1)])
         )
 
-        if connection.vendor == "postgresql":
-            # descendant_of (<@) is inclusive (DD-015 / #55 bugfix): excluding
-            # descendants of closer_ancestor_path also removes closer_ancestor_path
-            # itself and node's own branch — no separate self-exclusion needed.
-            return (
-                self.filter(**{f"{field_name}__descendant_of": ancestor_path})
-                .exclude(**{f"{field_name}__descendant_of": closer_ancestor_path})
-                .annotate(_nlevel=NLevel(field_name))
-                .filter(_nlevel=len(parts))
-            )
-
-        # Fallback: __startswith is exclusive of the prefix itself, so the
-        # degree == 1 case (closer_ancestor_path == node_path) needs an
-        # explicit equality exclusion to remove node itself.
-        return (
-            self.filter(**{f"{field_name}__startswith": ancestor_path + "."})
-            .exclude(**{f"{field_name}__startswith": closer_ancestor_path + "."})
+        # descends_from is strict (#125): the closer branch is excluded as
+        # its descendants plus closer_ancestor_path itself, which also removes
+        # node when degree == 1 (closer_ancestor_path == node_path).
+        candidates = (
+            self.filter(**{f"{field_name}__descends_from": ancestor_path})
+            .exclude(**{f"{field_name}__descends_from": closer_ancestor_path})
             .exclude(**{field_name: closer_ancestor_path})
-            .annotate(
-                _dots=Length(field_name)
-                - Length(Replace(field_name, Value("."), Value(""))),
-            )
-            .filter(_dots=len(parts) - 1)
         )
+        if connection.vendor == "postgresql":
+            return candidates.annotate(_nlevel=NLevel(field_name)).filter(
+                _nlevel=len(parts)
+            )
+        return candidates.annotate(
+            _dots=Length(field_name)
+            - Length(Replace(field_name, Value("."), Value(""))),
+        ).filter(_dots=len(parts) - 1)
 
 
 class NodeManager(models.Manager):
