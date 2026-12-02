@@ -244,12 +244,19 @@ LtreeField.register_lookup(DescendsFrom)
 #   PostgreSQL       '<new>'::ltree || subpath(path, nlevel('<old>'))
 #   SQLite, MariaDB  CONCAT('<new>', SUBSTR(path, length('<old>') + 1))
 #
+# An empty <new> removes the prefix: the ancestor was a root deleted under
+# ADOPT (#114), and its descendants keep only their suffix:
+#
+#   PostgreSQL       subpath(path, nlevel('<old>'))
+#   SQLite, MariaDB  SUBSTR(path, length('<old>') + 2)
+#
 # nlevel('<old>') is a constant, computed here (number of dots + 1). The
 # expression applies to strict descendants only: on the node's own row,
 # subpath() would fail with "invalid positions" and SUBSTR would assume the
-# stored path is <old>. Callers give the node its exact value through a CASE
-# in the same UPDATE, which also keeps that row right when <old> came from a
-# stale in-memory instance.
+# stored path is <old>. On a reparent, the caller gives the node its exact
+# value through a CASE in the same UPDATE, which also keeps that row right
+# when <old> came from a stale in-memory instance. Under ADOPT, the node's
+# row is already deleted when the rewrite runs.
 #
 # Internal use only — not re-exported from clade/__init__.py.
 #
@@ -261,8 +268,9 @@ class ReplacePathPrefix(models.Func):
     """Path of a descendant once its ancestor moved from *old* to *new*.
 
     ``ReplacePathPrefix(F("path"), "1.2", "7.2")`` turns ``1.2.3.4`` into
-    ``7.2.3.4``. Valid on strict descendants of *old* only (see the module
-    comment above). The output field is the wrapped path field.
+    ``7.2.3.4``; with an empty *new*, it turns it into ``3.4``. Valid on
+    strict descendants of *old* only (see the module comment above). The
+    output field is the wrapped path field.
     """
 
     def __init__(self, expression, old: str, new: str, **extra):
@@ -283,26 +291,32 @@ class ReplacePathPrefix(models.Func):
         # Django expressions and compile them, whatever the backend.
         (path,) = self.get_source_expressions()
         field = self.output_field
+        rewritten: models.Func
         if connection.vendor == "postgresql":
-            # (new)::ltree || subpath(path, levels)
+            # subpath(path, levels), behind (new)::ltree || unless new is empty
             rewritten = models.Func(
-                Cast(models.Value(self.new), output_field=field),
-                models.Func(
-                    path,
-                    models.Value(self.old.count(".") + 1),
-                    function="subpath",
-                    output_field=field,
-                ),
-                template="(%(expressions)s)",
-                arg_joiner=" || ",
+                path,
+                models.Value(self.old.count(".") + 1),
+                function="subpath",
                 output_field=field,
             )
-        else:
+            if self.new:
+                rewritten = models.Func(
+                    Cast(models.Value(self.new), output_field=field),
+                    rewritten,
+                    template="(%(expressions)s)",
+                    arg_joiner=" || ",
+                    output_field=field,
+                )
+        elif self.new:
             rewritten = Concat(
                 models.Value(self.new),
                 Substr(path, len(self.old) + 1),
                 output_field=field,
             )
+        else:
+            # Skip the separator after <old> as well.
+            rewritten = Substr(path, len(self.old) + 2, output_field=field)
         return compiler.compile(rewritten)
 
 

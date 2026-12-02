@@ -20,9 +20,12 @@
 #               Python, its subtree's through one read of the longest
 #               descendant path, only when the path grows.
 #
-#   post_delete Recalculates paths for nodes adopted by ADOPT callable.
-#               Triggered after the FK bulk-update made by ADOPT. ADOPT
-#               only removes labels from paths: no length check is needed.
+#   post_delete Rewrites the paths of the surviving descendants, by the
+#               parent foreign key's on_delete (#114): nothing under
+#               CASCADE; under ADOPT, the plan built during collection, run
+#               once per deletion (clade/deletion.py); otherwise a
+#               recomputation of every descendant path. ADOPT only removes
+#               labels from paths: no length check is needed.
 #
 # The path field is resolved by get_path_field(), never written "path" by
 # hand: a CladeNode subclass may rename it (DD-020, #116).
@@ -34,8 +37,8 @@
 # Subtrees are selected with the descends_from lookup, served by the path
 # field's index on every backend (#125).
 #
-# Refs: DD-013 (#40), DD-014 (#41), DD-020 (#107), #44, #113, #116, #125,
-#       #126
+# Refs: DD-013 (#40), DD-014 (#41), DD-020 (#107), #44, #113, #114, #116,
+#       #125, #126
 # =============================================================================
 
 from __future__ import annotations
@@ -43,9 +46,10 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from django.db.models import Case, F, Q, TextField, Value, When
+from django.db.models import CASCADE, Case, F, Q, TextField, Value, When
 from django.db.models.functions import Cast, Length
 
+from clade.deletion import ADOPT, run_adopt_plan
 from clade.fields import (
     LtreeField,
     PathLengthError,
@@ -270,15 +274,29 @@ def on_cladenode_save(sender, instance, created, **kwargs) -> None:
 
 
 def on_cladenode_delete(sender, instance, **kwargs) -> None:
-    """Post-delete: recalculate paths for adopted descendants.
+    """Post-delete: rewrite the paths of the surviving descendants.
 
-    Called after ``ADOPT`` has bulk-updated the FK on direct children.
-    At this point the children's ``parent_id`` is correct (points to
-    grandparent) but their path is still the old one.
+    Chosen by the ``on_delete`` of the parent foreign key (#114):
 
-    Processes nodes in path order (shallow before deep) so that each
-    node's updated path is in the DB when its children are processed.
+    - ``CASCADE``: no descendant survives; nothing to do.
+    - ``ADOPT``: run the rewrite plan built during collection, once per
+      deletion (``clade.deletion``); a node without one has nothing to
+      rewrite.
+    - Anything else (``SET_NULL``, ``SET(...)``, ``DO_NOTHING``): recompute
+      every descendant path, below.
+
+    The generic recomputation runs after Django has updated the children's
+    foreign key: their ``parent_id`` is right, their path is still the old
+    one. Nodes are processed in path order (shallow before deep) so that
+    each node's updated path is in the DB when its children are processed.
     """
+    on_delete = sender._meta.get_field("parent").remote_field.on_delete
+    if on_delete is CASCADE:
+        return
+    if on_delete is ADOPT:
+        run_adopt_plan(instance)
+        return
+
     name: str = get_path_field(sender).name  # type: ignore[assignment]
     instance_path = getattr(instance, name)
     if not instance_path:
