@@ -13,7 +13,11 @@
 # lengths are exact on every engine: with 4-digit keys the depth capacity is
 # (16 + 1) / (4 + 1) = 3 levels.
 #
-# Refs: DD-013 (#40), DD-020 (#107), #116
+# Since #113 a reparent rewrites the subtree in one UPDATE and checks only
+# its longest descendant path, read in one query when the path grows; the
+# reparent cases also run on PostgreSQL and MariaDB.
+#
+# Refs: DD-013 (#40), DD-020 (#107), #113, #116
 # =============================================================================
 
 import pytest
@@ -114,6 +118,24 @@ class TestGuardOnReparent:
         b.save()
         c.refresh_from_db()
         assert c.path == "9.1002.1003"
+
+    def test_error_names_the_longest_descendant(self):
+        """1003 comes first in path order, 99999 has the longest path."""
+        a, b = _chain(1001, 1002)
+        ShortPathNode.objects.create(pk=1003, name="1003", parent=b)
+        ShortPathNode.objects.create(pk=99999, name="99999", parent=b)
+        x1, x2 = _chain(2001, 2002)
+        b.parent = x2
+        with pytest.raises(PathLengthError) as info:
+            with transaction.atomic():
+                b.save()
+        assert info.value.pk == 99999
+        assert info.value.path == "2001.2002.1002.99999"
+
+
+@pytest.mark.integration
+class TestGuardOnReparentOnEngine(TestGuardOnReparent):
+    """The same cases on PostgreSQL and MariaDB (#113)."""
 
 
 @pytest.mark.django_db(transaction=True)

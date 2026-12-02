@@ -6,7 +6,8 @@
 # any v0.8.0 optimisation. An optimisation issue that changes a count updates
 # it here in the same merge request:
 #
-#   reparent of a subtree         N + 4      -> constant   #113
+#   reparent of a subtree         N + 4      -> 3, or 4 when the path grows
+#                                                          #113
 #   ADOPT delete, subtree behind  2N + 7     -> constant   #114
 #   CASCADE delete, N children    N + 4      -> constant   #114
 #   siblings / piblings / niblings  2 / 3 / 2  -> 1        #115
@@ -42,7 +43,7 @@
 # Affinity INSERT batches follow clade._batching.insert_batch_size() since
 # #128; MariaDB's max_allowed_packet is read once by the autouse fixture.
 #
-# Refs: DD-020 (#107), #110, #128
+# Refs: DD-020 (#107), #110, #113, #128
 # =============================================================================
 
 import math
@@ -180,18 +181,56 @@ class TestTreeResave:
 
 @pytest.mark.django_db
 class TestTreeReparent:
+    """A reparent is constant in the subtree size since #113.
+
+    SELECT of the stored paths (cycle guard, #126), Django's UPDATE of the
+    row, one UPDATE of the node and its whole subtree. When the path grows,
+    one more SELECT reads the longest descendant path for the length guard
+    (#116). A move to the root reads nothing: it cannot close a cycle.
+    """
+
     def test_reparent_leaf(self, chain, django_assert_num_queries):
+        """The leaf moves up under the root: its path shrinks."""
         leaf = SimpleNode.objects.get(name="leaf")
         leaf.parent = chain["root"]
-        with django_assert_num_queries(4):
+        with django_assert_num_queries(3):
             leaf.save()
 
     @pytest.mark.parametrize("n", SIZES)
     def test_reparent_subtree(self, n, django_assert_num_queries):
-        """Baseline: one UPDATE per descendant. #113 makes it constant."""
+        """Root to root: "new" is created after the N leaves, so its key may
+        have more digits than "old"'s, depending on N and on the sequence.
+        Whether the path grows is read from the two paths, not assumed."""
         top = flat(SimpleNode, n, parent=SimpleNode.objects.create(name="old"))
         top.parent = SimpleNode.objects.create(name="new")
-        with django_assert_num_queries(n + 4):
+        grows = len(f"{top.parent.path}.{top.pk}") > len(top.path)
+        with django_assert_num_queries(3 + grows):
+            top.save()
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_reparent_subtree_shorter(self, n, django_assert_num_queries):
+        """a -> b -> top moves under a: one label less."""
+        a = SimpleNode.objects.create(name="a")
+        top = flat(SimpleNode, n, parent=SimpleNode.objects.create(name="b", parent=a))
+        top.parent = a
+        with django_assert_num_queries(3):
+            top.save()
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_reparent_subtree_longer(self, n, django_assert_num_queries):
+        """old -> top moves under r -> d, created later: one label more."""
+        top = flat(SimpleNode, n, parent=SimpleNode.objects.create(name="old"))
+        r = SimpleNode.objects.create(name="r")
+        top.parent = SimpleNode.objects.create(name="d", parent=r)
+        with django_assert_num_queries(4):
+            top.save()
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_reparent_subtree_to_root(self, n, django_assert_num_queries):
+        """No guard read for a root: Django's UPDATE and the rewrite."""
+        top = flat(SimpleNode, n, parent=SimpleNode.objects.create(name="old"))
+        top.parent = None
+        with django_assert_num_queries(2):
             top.save()
 
 
