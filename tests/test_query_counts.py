@@ -8,8 +8,9 @@
 #
 #   reparent of a subtree         N + 4      -> 3, or 4 when the path grows
 #                                                          #113
-#   ADOPT delete, subtree behind  2N + 7     -> constant   #114
-#   CASCADE delete, N children    N + 4      -> constant   #114
+#   ADOPT delete, subtree behind  2N + 7     -> 5          #114
+#   CASCADE delete, N children    N + 4      -> 3          #114
+#   any CASCADE delete            one SELECT less per node #114
 #   siblings / piblings / niblings  2 / 3 / 2  -> 1        #115
 #   Affinity save, value unchanged  rewrites the group       #119
 #
@@ -43,7 +44,7 @@
 # Affinity INSERT batches follow clade._batching.insert_batch_size() since
 # #128; MariaDB's max_allowed_packet is read once by the autouse fixture.
 #
-# Refs: DD-020 (#107), #110, #113, #128
+# Refs: DD-020 (#107), #110, #113, #114, #128
 # =============================================================================
 
 import math
@@ -236,43 +237,86 @@ class TestTreeReparent:
 
 @pytest.mark.django_db
 class TestTreeDelete:
+    """A delete reads no path once its rows are gone since #114.
+
+    Django's Collector reads the children of the deleted nodes (one SELECT
+    per level under CASCADE), then deletes. Under CASCADE nothing survives,
+    so the post_delete handler returns at once. Under ADOPT, the callable
+    reads the deleted nodes' parents and paths in one SELECT, Django updates
+    the adopted children's foreign key in one UPDATE, and the first
+    post_delete rewrites the paths: one UPDATE per deleted node with
+    surviving descendants, whatever their number.
+    """
+
     def test_cascade_delete_leaf(self, chain, django_assert_num_queries):
+        """SELECT of the children (none), DELETE."""
         leaf = SimpleNode.objects.get(name="leaf")
-        with django_assert_num_queries(3):
+        with django_assert_num_queries(2):
             leaf.delete()
 
     def test_cascade_delete_children(self, django_assert_num_queries):
-        """Baseline: one useless SELECT per deleted node. #114 removes them."""
+        """SELECT of the children, SELECT of theirs (none), DELETE."""
         n = 10
         top = flat(SimpleNode, n, parent=SimpleNode.objects.create(name="root"))
-        with django_assert_num_queries(n + 4 + cascade_fk_nulling(SimpleNode, n)):
+        with django_assert_num_queries(3 + cascade_fk_nulling(SimpleNode, n)):
             top.delete()
 
     def test_adopt_delete_leaf(self, django_assert_num_queries):
+        """No child: Django does not call ADOPT, nothing is rewritten."""
         leaf = reload(
             AdoptNode.objects.create(
                 name="leaf", parent=AdoptNode.objects.create(name="root")
             )
         )
-        with django_assert_num_queries(3):
+        with django_assert_num_queries(2):
             leaf.delete()
 
     def test_adopt_delete_children(self, django_assert_num_queries):
+        """Children, ADOPT's read, the FK UPDATE, DELETE, one rewrite."""
         n = 10
         top = flat(AdoptNode, n, parent=AdoptNode.objects.create(name="root"))
-        with django_assert_num_queries(2 * n + 5):
+        with django_assert_num_queries(5):
             top.delete()
 
     @pytest.mark.parametrize("n", SIZES)
     def test_adopt_delete_subtree_behind_one_child(self, n, django_assert_num_queries):
-        """Baseline: every path below is recomputed. #114 makes it constant."""
+        """One adopted child, N nodes below it: the same five queries."""
         doomed = AdoptNode.objects.create(
             name="doomed", parent=AdoptNode.objects.create(name="root")
         )
         flat(AdoptNode, n, parent=doomed)
         doomed = reload(doomed)
-        with django_assert_num_queries(2 * n + 7):
+        with django_assert_num_queries(5):
             doomed.delete()
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_adopt_delete_root_subtree_behind_one_child(
+        self, n, django_assert_num_queries
+    ):
+        """The deleted node is a root: its prefix is removed, same count."""
+        root = AdoptNode.objects.create(name="root")
+        flat(AdoptNode, n, parent=root)
+        root = reload(root)
+        with django_assert_num_queries(5):
+            root.delete()
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_adopt_delete_node_and_child_grandchild_survives(
+        self, n, django_assert_num_queries
+    ):
+        """doomed -> child -> top, the first two deleted in one QuerySet.delete().
+
+        SELECT of the deleted nodes, of their children, ADOPT's read, one FK
+        UPDATE (child and top both go to root), DELETE, then two rewrites:
+        child's prefix, then doomed's.
+        """
+        doomed = AdoptNode.objects.create(
+            name="doomed", parent=AdoptNode.objects.create(name="root")
+        )
+        child = AdoptNode.objects.create(name="child", parent=doomed)
+        flat(AdoptNode, n, parent=child)
+        with django_assert_num_queries(7):
+            AdoptNode.objects.filter(pk__in=[doomed.pk, child.pk]).delete()
 
 
 # ---------------------------------------------------------------------------
@@ -372,7 +416,7 @@ class TestAffinityDirectedWrites:
         projects(n, lead="L")
         AffinityDepartment.objects.create(name="dept", manager="L")
         project = AffinityProject.objects.get(title="p-0")
-        with django_assert_num_queries(5):
+        with django_assert_num_queries(4):
             project.delete()
 
 
@@ -412,7 +456,7 @@ class TestAffinitySharedWrites:
         projects(n, cost_center="X")
         dept = reload(AffinityDepartment.objects.create(name="dept", region="X"))
         AffinityDepartmentAlt.objects.create(name="alt", zone="X")
-        with django_assert_num_queries(7):
+        with django_assert_num_queries(6):
             dept.delete()
 
     @pytest.mark.parametrize("n", SIZES)
@@ -465,7 +509,7 @@ class TestAffinitySymmetricWrites:
 
     def test_delete_member(self, group, django_assert_num_queries):
         member = AffinityTranslation.objects.get(title="t-0")
-        with django_assert_num_queries(4):
+        with django_assert_num_queries(3):
             member.delete()
 
 

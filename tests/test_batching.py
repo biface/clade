@@ -23,7 +23,8 @@
 # built with the compile-time default enforces. The MariaDB failure is
 # reproduced with a group sized from the server's max_allowed_packet.
 #
-# Refs: DD-005 (#5), DD-014 (#41), DD-019 (#100), DD-020 (#107), #110, #128
+# Refs: DD-005 (#5), DD-014 (#41), DD-019 (#100), DD-020 (#107), #110, #114,
+#       #128
 # =============================================================================
 
 import contextlib
@@ -172,7 +173,10 @@ class TestRowSizeBound:
 @pytest.mark.django_db
 class TestSQLiteVariableLimit:
     def test_adopt_delete_of_more_nodes_than_the_limit(self):
-        """ADOPT reads the parents of the whole deleted batch."""
+        """ADOPT reads the parents of the whole deleted batch.
+
+        Django calls ADOPT once per batch of deleted nodes here: every call
+        extends the same rewrite plan, executed once (#114)."""
         root = AdoptNode.objects.create(name="root")
         middles = []
         for i in range(DJANGO_SQLITE_VARIABLES + 201):
@@ -186,6 +190,10 @@ class TestSQLiteVariableLimit:
         children = AdoptNode.objects.filter(name__startswith="c")
         assert children.count() == len(middles)
         assert set(children.values_list("parent_id", flat=True)) == {root.pk}
+        assert all(
+            path == f"{root.path}.{pk}"
+            for pk, path in children.values_list("pk", "path")
+        )
 
     def test_grouped_read_over_more_partners_than_the_limit(self):
         partners = DJANGO_SQLITE_VARIABLES + 201

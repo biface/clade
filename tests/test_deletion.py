@@ -10,6 +10,12 @@
 #   - A multi-parent batch (QuerySet.delete() over nodes with different
 #     parents, or over a node and its descendant) sends each child under
 #     its own nearest surviving ancestor (#108).
+#   - Paths are rewritten from the stored paths of the deleted nodes, one
+#     prefix per deleted node with surviving descendants, deepest first;
+#     a stale in-memory instance still rewrites its real subtree (#114).
+#
+# The multi-parent and path-rewrite cases also run on PostgreSQL and
+# MariaDB, through subclasses marked ``integration`` (#114).
 #
 # Reference tree (AdoptNode):
 #     A (root)
@@ -19,7 +25,7 @@
 #     │   └── E
 #     └── C
 #
-# Refs: DD-014 (#41), #43, #44, #49, #108
+# Refs: DD-014 (#41), #43, #44, #49, #108, #114
 # =============================================================================
 
 import pytest
@@ -326,3 +332,56 @@ class TestAdoptMultiParentDelete:
         """
         _delete(delete_mode, [adopt_tree[name] for name in deleted])
         _assert_tree(expected)
+
+
+@pytest.mark.integration
+class TestAdoptMultiParentDeleteOnEngine(TestAdoptMultiParentDelete):
+    """The same scenarios on PostgreSQL and MariaDB (#114)."""
+
+
+# ---------------------------------------------------------------------------
+# Path rewrite (#114)
+# ---------------------------------------------------------------------------
+#
+# Each deleted node with surviving descendants gives one prefix rewrite, its
+# stored path -> its parent's, applied deepest first; a deleted root has its
+# prefix removed. The paths come from the database, never from the deleted
+# instances.
+
+
+@pytest.mark.django_db
+class TestAdoptPathRewrite:
+    def test_root_with_deep_subtree(self, adopt_tree, delete_mode):
+        """A deleted root: every path below loses its first label."""
+        _delete(delete_mode, [adopt_tree["A"]])
+        _assert_tree({"B": None, "C": None, "D": "B", "E": "B", "G": "D"})
+
+    def test_survivors_between_deleted_levels(self, db, delete_mode):
+        """R -> X -> Y -> Z -> W -> V, X and Z deleted: two prefixes."""
+        r = _make("R")
+        x = _make("X", r)
+        y = _make("Y", x)
+        z = _make("Z", y)
+        w = _make("W", z)
+        _make("V", w)
+
+        _delete(delete_mode, [x, z])
+
+        _assert_tree({"R": None, "Y": "R", "W": "Y", "V": "W"})
+
+    def test_stale_instance_rewrites_real_subtree(self, adopt_tree):
+        """B is loaded, then moved under C elsewhere: deleting the stale
+        instance still rewrites the paths below B's stored path."""
+        stale = AdoptNode.objects.get(pk=adopt_tree["B"].pk)
+        moved = AdoptNode.objects.get(pk=stale.pk)
+        moved.parent = adopt_tree["C"]
+        moved.save()
+
+        stale.delete()
+
+        _assert_tree({"A": None, "C": "A", "D": "C", "E": "C", "G": "D"})
+
+
+@pytest.mark.integration
+class TestAdoptPathRewriteOnEngine(TestAdoptPathRewrite):
+    """The same cases on PostgreSQL and MariaDB."""
