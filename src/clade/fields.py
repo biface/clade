@@ -21,6 +21,10 @@
 #                     clade/__init__.py (same treatment as AncestorOf /
 #                     DescendantOf).
 #
+# ReplacePathPrefix   Rewrites the path prefix of a subtree's descendants in
+#                     one UPDATE (#113, shared with #114), with the best form
+#                     of each backend. Internal use only — not re-exported.
+#
 # ConditionalAlterField
 #                     Migration operation that executes an AlterField only
 #                     on backends that support the target field type.
@@ -43,7 +47,7 @@
 #                     max_length (DD-020).
 #
 # Refs: DD-003 (#3), DD-013 (#40), DD-015 (#51), DD-016 (#56), DD-020 (#107),
-#       #116
+#       #113, #116
 # =============================================================================
 
 from __future__ import annotations
@@ -54,7 +58,7 @@ from typing import Any, Literal
 from django.core.exceptions import ImproperlyConfigured
 from django.db import DataError, migrations, models
 from django.db.models import Lookup
-from django.db.models.functions import Concat
+from django.db.models.functions import Cast, Concat, Substr
 
 
 class LtreeField(models.CharField):
@@ -226,6 +230,80 @@ class DescendsFrom(Lookup):
 LtreeField.register_lookup(DescendantOf)
 LtreeField.register_lookup(AncestorOf)
 LtreeField.register_lookup(DescendsFrom)
+
+
+# =============================================================================
+# ReplacePathPrefix — rewrite the path prefix of a subtree's descendants
+# (#113, shared with #114).
+#
+# Every descendant of the node at <old> has a path <old>.<suffix>; after the
+# node moves to <new>, it must read <new>.<suffix>. One expression, evaluated
+# by the engine on every row of a single UPDATE, with each backend's best
+# form chosen in as_sql():
+#
+#   PostgreSQL       '<new>'::ltree || subpath(path, nlevel('<old>'))
+#   SQLite, MariaDB  CONCAT('<new>', SUBSTR(path, length('<old>') + 1))
+#
+# nlevel('<old>') is a constant, computed here (number of dots + 1). The
+# expression applies to strict descendants only: on the node's own row,
+# subpath() would fail with "invalid positions" and SUBSTR would assume the
+# stored path is <old>. Callers give the node its exact value through a CASE
+# in the same UPDATE, which also keeps that row right when <old> came from a
+# stale in-memory instance.
+#
+# Internal use only — not re-exported from clade/__init__.py.
+#
+# Refs: DD-013 (#40), DD-020 (#107), #113, #114
+# =============================================================================
+
+
+class ReplacePathPrefix(models.Func):
+    """Path of a descendant once its ancestor moved from *old* to *new*.
+
+    ``ReplacePathPrefix(F("path"), "1.2", "7.2")`` turns ``1.2.3.4`` into
+    ``7.2.3.4``. Valid on strict descendants of *old* only (see the module
+    comment above). The output field is the wrapped path field.
+    """
+
+    def __init__(self, expression, old: str, new: str, **extra):
+        super().__init__(expression, **extra)
+        self.old = old
+        self.new = new
+
+    def as_sql(
+        self,
+        compiler,
+        connection,
+        function=None,
+        template=None,
+        arg_joiner=None,
+        **extra_context,
+    ):
+        # Func's signature, kept for type checkers. Both branches compose
+        # Django expressions and compile them, whatever the backend.
+        (path,) = self.get_source_expressions()
+        field = self.output_field
+        if connection.vendor == "postgresql":
+            # (new)::ltree || subpath(path, levels)
+            rewritten = models.Func(
+                Cast(models.Value(self.new), output_field=field),
+                models.Func(
+                    path,
+                    models.Value(self.old.count(".") + 1),
+                    function="subpath",
+                    output_field=field,
+                ),
+                template="(%(expressions)s)",
+                arg_joiner=" || ",
+                output_field=field,
+            )
+        else:
+            rewritten = Concat(
+                models.Value(self.new),
+                Substr(path, len(self.old) + 1),
+                output_field=field,
+            )
+        return compiler.compile(rewritten)
 
 
 # =============================================================================

@@ -10,11 +10,15 @@
 #               post_save, which then reads nothing more (#126).
 #
 #   post_save   Recalculates path after create or reparent.
-#               Cascades path update to all descendants on reparent,
-#               selected from the node's stored path, never its in-memory
-#               one, which may be stale (#126).
+#               On reparent, rewrites the node and its whole subtree in one
+#               UPDATE (#113): the node gets its exact path through a CASE,
+#               its descendants the new prefix (ReplacePathPrefix). The
+#               subtree is selected from the node's stored path, never its
+#               in-memory one, which may be stale (#126).
 #               Refuses a path longer than the path field's max_length
-#               (PathLengthError), before writing any path.
+#               (PathLengthError), before writing any path: the node's in
+#               Python, its subtree's through one read of the longest
+#               descendant path, only when the path grows.
 #
 #   post_delete Recalculates paths for nodes adopted by ADOPT callable.
 #               Triggered after the FK bulk-update made by ADOPT. ADOPT
@@ -30,7 +34,8 @@
 # Subtrees are selected with the descends_from lookup, served by the path
 # field's index on every backend (#125).
 #
-# Refs: DD-013 (#40), DD-014 (#41), DD-020 (#107), #44, #116, #125, #126
+# Refs: DD-013 (#40), DD-014 (#41), DD-020 (#107), #44, #113, #116, #125,
+#       #126
 # =============================================================================
 
 from __future__ import annotations
@@ -38,7 +43,15 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from clade.fields import LtreeField, PathLengthError, get_path_field
+from django.db.models import Case, F, Q, TextField, Value, When
+from django.db.models.functions import Cast, Length
+
+from clade.fields import (
+    LtreeField,
+    PathLengthError,
+    ReplacePathPrefix,
+    get_path_field,
+)
 
 # Instance attribute through which guarded_save() hands the stored paths
 # (new parent, node) to on_cladenode_save(). Set right before the write,
@@ -173,38 +186,35 @@ def _check_length(model, pk, path: str, field: LtreeField) -> None:
         raise PathLengthError(model, pk, path, field)
 
 
-def _plan_subtree_paths(
-    model, field: LtreeField, old_root_path: str, new_root_path: str
-) -> list[tuple]:
-    """Return ``(pk, new_path)`` for every descendant after a reparent.
+def _check_subtree_length(model, field: LtreeField, old: str, new: str) -> None:
+    """Raise ``PathLengthError`` if a descendant's new path would be too long.
 
-    Replaces the ``old_root_path + '.'`` prefix with ``new_root_path + '.'``
-    and checks every new path against the field's max_length, so that a
-    refusal happens before anything is written.
+    Every descendant path changes by the same amount as the node's, so only
+    the longest one needs checking, and only when the path grows: one query
+    in that case, none otherwise. The error names that descendant.
     """
-    old_prefix = old_root_path + "."
-    new_prefix = new_root_path + "."
+    if field.max_length is None or len(new) <= len(old):
+        return
     name: str = field.name  # type: ignore[assignment]
-
-    descendants = (
-        model._default_manager.filter(**{f"{name}__descends_from": old_root_path})
-        .order_by(name)
+    longest = (
+        model._default_manager.filter(**{f"{name}__descends_from": old})
+        # PostgreSQL has no length(ltree): measure the text form.
+        .annotate(_clade_length=Length(Cast(F(name), output_field=TextField())))
+        .order_by("-_clade_length")
         .values_list("pk", name)
+        .first()
     )
-    plan = []
-    for pk, path in descendants:
-        new_path = new_prefix + path[len(old_prefix) :]
-        _check_length(model, pk, new_path, field)
-        plan.append((pk, new_path))
-    return plan
+    if longest is not None:
+        pk, path = longest
+        _check_length(model, pk, new + path[len(old) :], field)
 
 
 def on_cladenode_save(sender, instance, created, **kwargs) -> None:
     """Post-save: maintain the path field.
 
     Recalculates the path for the saved instance.  If the node was
-    reparented (i.e. the path changed and the node is not new),
-    cascades the path update to all descendants.
+    reparented (i.e. the path changed and the node is not new), rewrites
+    the node and all its descendants in one ``UPDATE`` (#113).
 
     Every new path is checked against the path field's max_length before
     the first write; ``CladeNode.save()`` runs in a transaction, so a
@@ -236,19 +246,27 @@ def on_cladenode_save(sender, instance, created, **kwargs) -> None:
         return  # Nothing changed — skip DB write.
 
     _check_length(sender, instance.pk, new_path, field)
-    plan = (
-        _plan_subtree_paths(sender, field, old_path, new_path)
-        if old_path and not created
-        else []
-    )
+    manager = sender._default_manager
 
-    # Persist the new path without re-triggering post_save.
-    sender._default_manager.filter(pk=instance.pk).update(**{name: new_path})
+    if old_path and not created:
+        # Reparent: the node and its subtree in one UPDATE (#113). The node
+        # gets its exact path; its descendants get the new prefix.
+        _check_subtree_length(sender, field, old_path, new_path)
+        manager.filter(
+            Q(pk=instance.pk) | Q(**{f"{name}__descends_from": old_path})
+        ).update(
+            **{
+                name: Case(
+                    When(pk=instance.pk, then=Value(new_path, output_field=field)),
+                    default=ReplacePathPrefix(F(name), old_path, new_path),
+                    output_field=field,
+                )
+            }
+        )
+    else:
+        # New node, or a node without a stored path yet: its row only.
+        manager.filter(pk=instance.pk).update(**{name: new_path})
     setattr(instance, name, new_path)  # Keep in-memory instance consistent.
-
-    # Node was reparented — cascade to descendants.
-    for pk, path in plan:
-        sender._default_manager.filter(pk=pk).update(**{name: path})
 
 
 def on_cladenode_delete(sender, instance, **kwargs) -> None:
