@@ -43,9 +43,11 @@ Category.objects.ancestors_of(leaf)
 Category.objects.siblings_of(node)
 ```
 
-`siblings()` returns an empty queryset for root nodes (no shared parent to
-compare against) and for only-children — there's nothing to treat as an
-error case here, both are ordinary tree shapes.
+`siblings()` returns an empty queryset for root nodes and for only-children —
+there's nothing to treat as an error case here, both are ordinary tree shapes.
+A root has no parent, so it starts a family of its own: in a forest of
+several trees, two roots are not siblings, and no kinship query ever crosses
+from one tree to another.
 
 ## Piblings and niblings
 
@@ -54,9 +56,13 @@ me.piblings()          # siblings of my parent
 aunt.niblings()        # children of my siblings, from aunt's perspective
 ```
 
-Both are pure compositions of `siblings_of()` — no new SQL is introduced for
-either. `piblings_of(node)` is `siblings_of(node.parent)`; `niblings_of(node)`
-filters on `parent__in=siblings_of(node)`. As of the current version, both
+Both build on the same rule as `siblings_of()`: nodes sharing a parent,
+compared through `parent_id`. `piblings_of(node)` returns the siblings of
+`node`'s parent; `niblings_of(node)` filters on `parent__in=siblings_of(node)`.
+None of them loads the parent object: building the queryset costs no query,
+evaluating it costs one. `piblings_of()` takes the grandparent from the cached
+parent when there is one (for instance after `select_related("parent")`), and
+otherwise from a subquery. As of the current version, both
 use a **fixed degree only**: there's no "grand-pibling" (your grandparent's
 sibling) or equivalent extended reach. A configurable-degree variant is
 planned but not yet implemented.

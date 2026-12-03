@@ -30,17 +30,39 @@
 # allows CladeNode subclasses to rename the field without breaking clade.
 # Exactly one LtreeField per model is enforced at runtime.
 #
+# Kinship on parent_id
+# --------------------
+# siblings_of() and piblings_of() compare parent_id values and never load
+# the parent object; a root has no sibling, so two trees of a forest share
+# no kinship (#115).
+#
 # Refs: DD-003 (#3), DD-013 (#40), DD-015, DD-016 (#56), DD-020 (#107), #45,
-#       #116
+#       #115, #116
 # =============================================================================
 
 from __future__ import annotations
 
 from django.db import connection, models
-from django.db.models import Value
+from django.db.models import Subquery, Value
 from django.db.models.functions import Length, Replace
 
 from clade.fields import LtreeField, NLevel, get_path_field
+
+
+def _cached_parent(node):
+    """*node*'s cached parent object, if it can stand for ``parent_id``.
+
+    ``None`` when the parent is not cached, when the cache no longer
+    matches ``parent_id``, or when the cached parent was deleted (Django
+    sets its primary key to ``None``): never a query.
+    """
+    field = node._meta.get_field("parent")
+    if not field.is_cached(node):
+        return None
+    parent = field.get_cached_value(node)
+    if parent is None or parent.pk is None or parent.pk != node.parent_id:
+        return None
+    return parent
 
 
 class NodeQuerySet(models.QuerySet):
@@ -113,10 +135,16 @@ class NodeQuerySet(models.QuerySet):
 
         *node* itself is excluded from the result.
 
-        Returns an empty QuerySet for root nodes (no common parent)
-        and for only-children.
+        Returns an empty QuerySet for root nodes and for only-children.
+        Roots have no parent: each starts its own family, and two roots
+        are not siblings (#115).
+
+        Filters on ``parent_id``: the parent is never loaded, and building
+        the QuerySet costs no query.
         """
-        return self.filter(parent=node.parent).exclude(pk=node.pk)
+        if node.parent_id is None:
+            return self.none()
+        return self.filter(parent_id=node.parent_id).exclude(pk=node.pk)
 
     def root_of(self, node):
         """Return the root of the tree containing *node*.
@@ -138,13 +166,27 @@ class NodeQuerySet(models.QuerySet):
         """Return siblings of *node*'s parent (gender-neutral aunt/uncle).
 
         Fixed degree only in v0.4.0 — no "grand-pibling" (see DD-016).
-        Delegates entirely to ``siblings_of()``; introduces no new SQL.
 
-        Returns an empty QuerySet if *node* is a root (no parent).
+        Returns an empty QuerySet if *node* is a root, or if its parent is
+        one (roots are not siblings, see ``siblings_of()``).
+
+        The parent is never loaded (#115). Its own parent comes from the
+        cached parent object when there is one, still pointed to by
+        ``parent_id`` and not deleted (Django sets a deleted instance's
+        primary key to ``None``); otherwise from a subquery on its key, in
+        the single query that evaluates the QuerySet. A parent that is a
+        root, or no longer exists, yields ``NULL`` there, hence no row.
         """
         if node.parent_id is None:
             return self.none()
-        return self.siblings_of(node.parent)
+        parent = _cached_parent(node)
+        if parent is not None:
+            if parent.parent_id is None:
+                return self.none()
+            return self.filter(parent_id=parent.parent_id).exclude(pk=parent.pk)
+        manager = type(node)._base_manager.using(self.db)
+        grandparent = manager.filter(pk=node.parent_id).values("parent_id")[:1]
+        return self.filter(parent_id=Subquery(grandparent)).exclude(pk=node.parent_id)
 
     def niblings_of(self, node):
         """Return children of *node*'s siblings (gender-neutral nephew/niece).
