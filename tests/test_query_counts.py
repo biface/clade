@@ -12,6 +12,7 @@
 #   CASCADE delete, N children    N + 4      -> 3          #114
 #   any CASCADE delete            one SELECT less per node #114
 #   siblings / piblings / niblings  2 / 3 / 2  -> 1        #115
+#   siblings of a root            1          -> 0          #115
 #   Affinity save, value unchanged  rewrites the group       #119
 #
 # Constant-in-N proofs run the same operation at N=10 and N=1000 and expect
@@ -46,7 +47,7 @@
 # Affinity INSERT batches follow clade._batching.insert_batch_size() since
 # #128; MariaDB's max_allowed_packet is read once by the autouse fixture.
 #
-# Refs: DD-020 (#107), #110, #113, #114, #128
+# Refs: DD-020 (#107), #110, #113, #114, #115, #128
 # =============================================================================
 
 import math
@@ -343,10 +344,10 @@ READS = [
     ("root", lambda node: node.root, 1),
     ("is_leaf", lambda node: node.is_leaf, 1),
     ("is_root", lambda node: node.is_root, 0),
-    # Baseline: the parent (and grandparent) object is loaded. #115.
-    ("siblings", lambda node: list(node.siblings()), 2),
-    ("piblings", lambda node: list(node.piblings()), 3),
-    ("niblings", lambda node: list(node.niblings()), 2),
+    # Filters on parent_id; the grandparent through a subquery (#115).
+    ("siblings", lambda node: list(node.siblings()), 1),
+    ("piblings", lambda node: list(node.piblings()), 1),
+    ("niblings", lambda node: list(node.niblings()), 1),
 ]
 
 
@@ -369,9 +370,38 @@ class TestTreeReads:
             read(node)
 
     def test_siblings_of_root(self, chain, django_assert_num_queries):
+        """A root has no sibling: an empty QuerySet, no query (#115)."""
         root = reload(chain["root"])
-        with django_assert_num_queries(1):
+        with django_assert_num_queries(0):
             list(root.siblings())
+
+    def test_kinship_querysets_build_without_queries(
+        self, chain, django_assert_num_queries
+    ):
+        """No parent is loaded to build them (#115)."""
+        node = reload(chain["node"])
+        with django_assert_num_queries(0):
+            node.siblings()
+            node.piblings()
+            node.niblings()
+
+    def test_piblings_with_cached_parent(self, chain, django_assert_num_queries):
+        """The cached parent gives the grandparent, no subquery needed."""
+        node = SimpleNode.objects.select_related("parent").get(pk=chain["node"].pk)
+        with django_assert_num_queries(1):
+            list(node.piblings())
+
+    def test_piblings_of_child_of_root(self, chain, django_assert_num_queries):
+        """The subquery finds no grandparent: one query, no row."""
+        mid = reload(chain["mid"])
+        with django_assert_num_queries(1):
+            assert list(mid.piblings()) == []
+
+    def test_piblings_of_child_of_root_cached(self, chain, django_assert_num_queries):
+        """The cached parent is a root: an empty QuerySet, no query."""
+        mid = SimpleNode.objects.select_related("parent").get(pk=chain["mid"].pk)
+        with django_assert_num_queries(0):
+            assert list(mid.piblings()) == []
 
 
 # ---------------------------------------------------------------------------
