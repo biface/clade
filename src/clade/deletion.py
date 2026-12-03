@@ -31,7 +31,7 @@
 
 from __future__ import annotations
 
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, ref
 
 from django.db.models import F
 
@@ -51,17 +51,49 @@ class _RewritePlan:
     for a root. Run once, inside the ``Collector``'s transaction, after
     Django has deleted the rows and updated the adopted children's foreign
     key.
+
+    The plan holds a weak reference to its ``Collector``, alive while that
+    ``Collector`` deletes. A deletion that fails after ``ADOPT`` (an error
+    in collection or in Django's transaction, rolled back) leaves the plan
+    on its instances; once its ``Collector`` is gone, the plan never runs,
+    even if one of them is reused in a later deletion.
     """
 
-    def __init__(self, model, using) -> None:
+    def __init__(self, collector, model) -> None:
+        self.collector = ref(collector)
         self.model = model
-        self.using = using
+        self.using = collector.using
         self.prefixes: dict = {}
+        # target -> parents whose children went to Django as a QuerySet,
+        # or None once they no longer fit one IN list.
+        self.adopted_by: dict = {}
         self.done = False
 
     def record(self, pk, path: str) -> None:
         """Rewrite the descendants of the deleted node *pk*, stored at *path*."""
         self.prefixes[pk] = (path, path.rpartition(".")[0])
+
+    def children_for(self, field, target, parents: list, children: list):
+        """What Django's field update gets to send *children* to *target*.
+
+        Django merges every ``QuerySet`` for one target into a single
+        ``UPDATE`` with ``OR``, and sends a list of instances in chunks of
+        ``GET_ITERATOR_CHUNK_SIZE`` keys. So: a ``QuerySet`` selecting the
+        children by parent while all the parents sent to *target* in this
+        deletion fit one ``IN`` list (``in_chunks()``, #128); the list of
+        children past that, where Django's own chunks keep each statement
+        within the backend's limits.
+        """
+        sent = self.adopted_by.get(target, [])
+        if sent is not None:
+            merged = sent + parents
+            if len(list(in_chunks(merged, self.using))) <= 1:
+                self.adopted_by[target] = merged
+                return self.model._default_manager.using(self.using).filter(
+                    **{f"{field.attname}__in": parents}
+                )
+            self.adopted_by[target] = None
+        return children
 
     def run(self) -> None:
         """One ``UPDATE`` per recorded node, deepest first; then never again.
@@ -69,7 +101,7 @@ class _RewritePlan:
         Removing a deeper label leaves the shallower prefixes as stored, so
         every rewrite still finds its subtree under the stored path.
         """
-        if self.done:
+        if self.done or self.collector() is None:
             return
         self.done = True
         name: str = get_path_field(self.model).name  # type: ignore[assignment]
@@ -90,7 +122,7 @@ _plans: WeakKeyDictionary = WeakKeyDictionary()
 def _plan_for(collector, model) -> _RewritePlan:
     by_model = _plans.setdefault(collector, {})
     if model not in by_model:
-        by_model[model] = _RewritePlan(model, collector.using)
+        by_model[model] = _RewritePlan(collector, model)
     return by_model[model]
 
 
@@ -99,7 +131,8 @@ def run_adopt_plan(instance) -> None:
 
     The first deleted node of the deletion runs it; the others find it
     done. Without a plan (Django called ``ADOPT`` for no batch, as no
-    deleted node had children) nothing is rewritten.
+    deleted node had children) nothing is rewritten, nor with the plan of
+    an earlier deletion that failed.
     """
     plan = instance.__dict__.pop(_PLAN, None)
     if plan is not None:
@@ -139,6 +172,10 @@ class _AdoptCallable:
         the ones with surviving descendants: each is recorded in the
         deletion's rewrite plan (#114), which every deleted node then
         carries to ``post_delete``.
+
+        The children are handed to Django's field update per target, as a
+        ``QuerySet`` while their parents fit one ``IN`` list, so that one
+        ``UPDATE`` moves them whatever their number (#114).
         """
         if not sub_objs:
             return
@@ -168,6 +205,7 @@ class _AdoptCallable:
         for obj in sub_objs:
             groups.setdefault(getattr(obj, field.attname), []).append(obj)
 
+        by_target: dict = {}
         for parent_pk, children in groups.items():
             survives = any(child.pk not in doomed for child in children)
             target = parent_pk
@@ -175,7 +213,14 @@ class _AdoptCallable:
                 if survives and path_of.get(target):
                     plan.record(target, path_of[target])
                 target = parent_of.get(target)
-            collector.add_field_update(field, target, children)
+            parents, adopted = by_target.setdefault(target, ([], []))
+            parents.append(parent_pk)
+            adopted.extend(children)
+
+        for target, (parents, adopted) in by_target.items():
+            collector.add_field_update(
+                field, target, plan.children_for(field, target, parents, adopted)
+            )
 
         for obj in doomed_objs:
             obj.__dict__[_PLAN] = plan
