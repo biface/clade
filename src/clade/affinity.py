@@ -12,8 +12,8 @@
 #
 # register_affinity_signals()
 #                         Builds the bidirectional AffinityRule registry and
-#                         wires post_save/post_delete on the union of source
-#                         and target models. Called once from
+#                         wires pre_save/post_save/post_delete on the union
+#                         of source and target models. Called once from
 #                         CladeConfig.ready() (clade/apps.py) — mirrors the
 #                         logic/wiring split already used for path
 #                         maintenance (clade/signals.py + clade/apps.py).
@@ -38,8 +38,15 @@
 # statement on PostgreSQL. Reads of partners use subqueries, never a
 # literal list of keys (#128).
 #
+# Resync on save
+# --------------
+# A save resynchronises only the rules whose field changed, compared with
+# a pre_save snapshot of the stored values (#119). A save that changes no
+# rule field writes no Affinity row: rows broken by writes that bypass
+# save() are repaired by the rebuild tools (#122), not by a resave.
+#
 # Refs: DD-004 (#4), DD-005 (#5, amended 2026-08 — allowlist), DD-020 (#107),
-#       #66, #109, #128
+#       #66, #109, #119, #128
 # =============================================================================
 
 from __future__ import annotations
@@ -48,13 +55,14 @@ from typing import TYPE_CHECKING, cast
 
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
+from django.core.exceptions import ValidationError
 from django.db import models, router
 from django.db.models import Q
 
 from clade._batching import insert_batch_size
 
 if TYPE_CHECKING:
-    from django.db.models import Model, QuerySet
+    from django.db.models import Field, Model, QuerySet
 
 
 class AffinityRule:
@@ -307,13 +315,15 @@ def register_affinity_signals() -> None:
     Called once from ``CladeConfig.ready()``. Connects on the union of
     every model that declares ``affinity_rules`` (source) and every model
     named as a target by at least one rule (passive target) — the
-    bidirectional coverage required by DD-005 §Maintenance.
+    bidirectional coverage required by DD-005 §Maintenance. ``pre_save``
+    takes the snapshot of the rule fields that ``post_save`` compares
+    with (#119).
 
     Safe to call more than once (e.g. app reload in tests): signal
     connections use ``dispatch_uid`` and Django's ``Signal.connect()`` is
     itself idempotent per ``(receiver, sender, dispatch_uid)``.
     """
-    from django.db.models.signals import post_delete, post_save
+    from django.db.models.signals import post_delete, post_save, pre_save
 
     global _source_registry, _target_registry
     _source_registry, _target_registry = _build_registry()
@@ -323,6 +333,12 @@ def register_affinity_signals() -> None:
     for model in connected_models:
         meta = model._meta  # type: ignore[reportAttributeAccessIssue]
         uid = meta.label  # e.g. "myapp.Department"
+        pre_save.connect(
+            on_affinity_pre_save,
+            sender=model,
+            dispatch_uid=f"clade.affinity.pre_save.{uid}",
+            weak=False,
+        )
         post_save.connect(
             on_affinity_save,
             sender=model,
@@ -340,16 +356,17 @@ def register_affinity_signals() -> None:
 # =============================================================================
 # Signal handlers.
 #
-# Both handlers use a full delete-then-recreate strategy for the affected
-# (instance, channel) scope, rather than diffing old/new matches. This is
-# a deliberate simplification: Django's post_save does not carry the
-# previous field value, and diffing would require an extra read (or a
-# pre_save snapshot) for a benefit that only matters at very large scale.
-# Given the "non-scanning" guarantee in DD-005 concerns the *read* index,
-# not the write path — a write-time scan is an accepted, documented cost
-# (see DD-005 §Constraints) — full recreate keeps the logic trivially
-# correct, at the cost of extra churn on unchanged matches. Revisit at
-# v0.8.0 (Performance & scale) if this proves too costly in practice.
+# pre_save reads the stored values of the instance's rule fields (one
+# query, none for a new instance or when update_fields names no rule
+# field) and keeps them on the instance; post_save compares them with the
+# saved values and resynchronises only the rules whose field changed
+# (#119, DD-020). A changed rule keeps DD-005's delete-then-recreate for
+# its (instance, channel) scope; an unchanged one is left alone. Without
+# a snapshot (a new instance, a row that was not found), every rule is
+# resynchronised, as before v0.8.0.
+#
+# A field left out of update_fields is not written, so it is not compared:
+# its rows must keep describing the stored value, not the one in memory.
 #
 # NULL handling: a value of None never matches anything (skip early,
 # regardless of side) — Django's `filter(field=None)` translates to
@@ -407,13 +424,17 @@ def _sync_source_instance(
 
     target_model = rule.get_target_model()
     ct_target = ContentType.objects.get_for_model(target_model)
-    matches = target_model._default_manager.filter(**{rule.target_field: value})
+    matches = (
+        _default_manager(target_model)
+        .filter(**{rule.target_field: value})
+        .values_list("pk", flat=True)
+    )
 
     rows = []
-    for match in matches:
-        if ct_target.pk == ct_source.pk and match.pk == instance.pk:
+    for match_pk in matches:
+        if ct_target.pk == ct_source.pk and match_pk == instance.pk:
             continue
-        side_a, side_b = instance.pk, match.pk
+        side_a, side_b = instance.pk, match_pk
         if symmetric and side_b < side_a:
             side_a, side_b = side_b, side_a
         rows.append(
@@ -458,53 +479,147 @@ def _sync_target_instance(
     if value is None:
         return  # NULL never matches — nothing to recreate.
 
-    sources = source_model._default_manager.filter(**{rule.local_field: value})
+    sources = (
+        _default_manager(source_model)
+        .filter(**{rule.local_field: value})
+        .values_list("pk", flat=True)
+    )
 
     _bulk_create_affinities(
         [
             Affinity(
                 content_type_a=ct_source,
-                object_id_a=src.pk,
+                object_id_a=src_pk,
                 content_type_b=ct_target,
                 object_id_b=instance.pk,
                 channel=rule.channel,
                 value=str(value),
             )
-            for src in sources
-            if not (ct_source.pk == ct_target.pk and src.pk == instance.pk)
+            for src_pk in sources
+            if not (ct_source.pk == ct_target.pk and src_pk == instance.pk)
         ]
     )
 
 
+# Key of the pre_save snapshot in the instance's __dict__. post_save
+# removes it; a failed save leaves it behind, and the next pre_save
+# replaces it before anything reads it.
+_SNAPSHOT = "_clade_affinity_snapshot"
+
+
+def _rule_fields(model: type[Model]) -> set[str]:
+    """Fields of *model* that a rule matches on: the ``local_field`` of
+    its own rules and the ``target_field`` of the rules naming it."""
+    fields = {rule.local_field for rule in _source_registry.get(model, [])}
+    fields |= {rule.target_field for _, rule in _target_registry.get(model, [])}
+    return fields
+
+
+def on_affinity_pre_save(sender, instance, using, update_fields=None, **kwargs) -> None:
+    """pre_save: keep the stored values of the rule fields about to be
+    written, for ``on_affinity_save`` to compare with (#119).
+
+    Reads nothing for a new instance (no snapshot: every rule is
+    synchronised), nor when ``update_fields`` names no rule field (an
+    empty snapshot: nothing to synchronise). Otherwise one query reads
+    the stored values of the rule fields being written. A row that
+    cannot be found leaves no snapshot.
+    """
+    instance.__dict__.pop(_SNAPSHOT, None)
+    if instance._state.adding:
+        return
+    fields = _rule_fields(sender)
+    if update_fields is not None:
+        fields &= set(update_fields)
+    names = sorted(fields)
+    if not names:
+        instance.__dict__[_SNAPSHOT] = {}
+        return
+    stored = (
+        _base_manager(sender)
+        .using(using)
+        .filter(pk=instance.pk)
+        .values_list(*names)
+        .first()
+    )
+    if stored is not None:
+        instance.__dict__[_SNAPSHOT] = dict(zip(names, stored))
+
+
+def _changed_fields(model: type[Model], instance, snapshot: dict) -> set[str]:
+    """The fields of *snapshot* whose saved value differs from the stored one.
+
+    The saved value goes through the field's ``to_python()``, so that a
+    value assigned in another type (``"5"`` to an ``IntegerField``)
+    compares as the database returns it. A value ``to_python()`` refuses
+    counts as changed: a needless resync costs queries, never wrong rows.
+    """
+    meta = model._meta  # type: ignore[reportAttributeAccessIssue]
+    changed = set()
+    for name, stored in snapshot.items():
+        # A rule field is a concrete scalar field (clade.E002), never a relation.
+        field = cast("Field", meta.get_field(name))
+        try:
+            saved = field.to_python(getattr(instance, name))
+        except ValidationError:
+            changed.add(name)
+            continue
+        if saved != stored:
+            changed.add(name)
+    return changed
+
+
 def on_affinity_save(sender, instance, **kwargs) -> None:
-    """post_save: resynchronise Affinity rows for the saved instance.
+    """post_save: resynchronise the Affinity rows of the rules whose
+    field changed (#119).
 
     Handles both roles independently — a model may declare rules
     (source) *and* be named as a target by another rule at the same
-    time; both branches run when applicable.
+    time; both branches run when applicable. With the snapshot taken by
+    ``on_affinity_pre_save``, only the rules matching on a changed field
+    run, and a save that changes no rule field returns without a query.
+    Without one (new instance, row not found), every rule runs.
 
-    Closure invalidation (DD-018, #93): captures which
-    shared=True-eligible ``(channel, value)`` groups *instance*
-    belonged to *before* the direct-row resync below, then again
-    *after* — the union of both is exactly the set of groups whose
-    derived pairs may now be stale (old value no longer connects
+    Closure invalidation (DD-018, #93), restricted to the shared=True
+    channels of the rules that run: captures which ``(channel, value)``
+    groups *instance* belonged to *before* the direct-row resync below,
+    then again *after* — the union of both is exactly the set of groups
+    whose derived pairs may now be stale (old value no longer connects
     through *instance*) or incomplete (new value may connect it to a
     fresh chain). Each affected group is wiped and recomputed fresh
-    (see ``_reclose_channel_values``). A no-op, save-the-one-query
-    check when *sender* touches no shared=True channel at all.
+    (see ``_reclose_channel_values``).
     """
-    relevant_channels = _shared_channels_for(sender)
+    snapshot = instance.__dict__.pop(_SNAPSHOT, None)
+    source_rules = list(_source_registry.get(sender, []))
+    # A symmetric self rule's target side is written by its source branch (#109).
+    target_rules = [
+        (source_model, rule)
+        for source_model, rule in _target_registry.get(sender, [])
+        if not _is_symmetric_self_rule(source_model, rule)
+    ]
+    if snapshot is not None:
+        changed = _changed_fields(sender, instance, snapshot)
+        if not changed:
+            return
+        source_rules = [rule for rule in source_rules if rule.local_field in changed]
+        target_rules = [
+            (source_model, rule)
+            for source_model, rule in target_rules
+            if rule.target_field in changed
+        ]
+
+    channels = {rule.channel for rule in source_rules}
+    channels |= {rule.channel for _, rule in target_rules}
+    relevant_channels = _shared_channels_for(sender) & channels if channels else set()
     old_pairs = (
         _instance_values_by_channel(instance, sender, relevant_channels)
         if relevant_channels
         else {}
     )
 
-    for rule in _source_registry.get(sender, []):
+    for rule in source_rules:
         _sync_source_instance(instance, sender, rule)
-    for source_model, rule in _target_registry.get(sender, []):
-        if _is_symmetric_self_rule(source_model, rule):
-            continue  # Both sides already written by the source branch (#109).
+    for source_model, rule in target_rules:
         _sync_target_instance(instance, sender, source_model, rule)
 
     if relevant_channels:
@@ -957,6 +1072,12 @@ def _default_manager(model: type[Model]):
     ``# type: ignore`` needed since ``_default_manager`` is injected by
     Django's metaclass and invisible to a generic ``type[Model]``."""
     return model._default_manager  # type: ignore[reportAttributeAccessIssue]
+
+
+def _base_manager(model: type[Model]):
+    """Return *model*'s base manager, the one Django saves through — same
+    rationale as ``_default_manager`` above for the single ``# type: ignore``."""
+    return model._base_manager  # type: ignore[reportAttributeAccessIssue]
 
 
 def _model_label(model: type[Model]) -> str:
