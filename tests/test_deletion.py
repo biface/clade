@@ -12,7 +12,8 @@
 #     its own nearest surviving ancestor (#108).
 #   - Paths are rewritten from the stored paths of the deleted nodes, one
 #     prefix per deleted node with surviving descendants, deepest first;
-#     a stale in-memory instance still rewrites its real subtree (#114).
+#     a stale in-memory instance still rewrites its real subtree, and the
+#     plan of a deletion that failed is never run later (#114).
 #
 # The multi-parent and path-rewrite cases also run on PostgreSQL and
 # MariaDB, through subclasses marked ``integration`` (#114).
@@ -28,8 +29,12 @@
 # Refs: DD-014 (#41), #43, #44, #49, #108, #114
 # =============================================================================
 
+import gc
+
 import pytest
-from django.db import connection
+from django.db import DEFAULT_DB_ALIAS, connection, transaction
+from django.db.models.deletion import Collector
+from django.db.models.signals import pre_delete
 
 from clade.deletion import ADOPT
 from tests.models import AdoptNode
@@ -380,6 +385,38 @@ class TestAdoptPathRewrite:
         stale.delete()
 
         _assert_tree({"A": None, "C": "A", "D": "C", "E": "C", "G": "D"})
+
+    def test_plan_of_a_failed_deletion_is_never_run(self, db):
+        """A deletion fails after ADOPT built its plan; one of its instances,
+        reused in a later deletion where ADOPT is not called, must not run it.
+
+        Only a Collector used directly can hand several nodes' instances back
+        to the caller, so the first deletion goes through one. It fails in
+        pre_delete, inside Django's transaction: nothing is written.
+        """
+        r = _make("R")
+        x, y = _make("X", r), _make("Y", r)
+        c1 = _make("C1", x)
+        _make("C2", y)
+
+        def refuse(sender, **kwargs):
+            raise RuntimeError("refused")
+
+        collector = Collector(using=DEFAULT_DB_ALIAS, origin=None)
+        collector.collect([x, y])
+        pre_delete.connect(refuse, sender=AdoptNode)
+        try:
+            with pytest.raises(RuntimeError), transaction.atomic():
+                collector.delete()
+        finally:
+            pre_delete.disconnect(refuse, sender=AdoptNode)
+        del collector
+        gc.collect()
+
+        AdoptNode.objects.get(pk=c1.pk).delete()
+        x.delete()  # no child left: Django does not call ADOPT
+
+        _assert_tree({"R": None, "Y": "R", "C2": "Y"})
 
 
 @pytest.mark.integration

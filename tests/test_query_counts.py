@@ -21,8 +21,10 @@
 # - ADOPT grows the subtree *behind* a fixed number of adopted children;
 #   the Collector's own batching only depends on the deleted nodes and their
 #   direct children.
-# - CASCADE and the flat ADOPT case stay at N=10, where no Collector batch
-#   limit applies on any backend.
+# - CASCADE stays at N=10, where no Collector batch limit applies on any
+#   backend. The flat ADOPT case runs at N=10 and N=1000: one node is
+#   deleted, its N children are read in one SELECT and updated in one
+#   UPDATE (#114).
 # - Affinity writes of N rows add one INSERT per bulk_create batch. The
 #   batch size is the backend's (SQLite: 999 parameters per statement;
 #   PostgreSQL and MariaDB: unbounded), so the expected count is computed
@@ -243,7 +245,7 @@ class TestTreeDelete:
     per level under CASCADE), then deletes. Under CASCADE nothing survives,
     so the post_delete handler returns at once. Under ADOPT, the callable
     reads the deleted nodes' parents and paths in one SELECT, Django updates
-    the adopted children's foreign key in one UPDATE, and the first
+    the adopted children's foreign key in one UPDATE per target, and the first
     post_delete rewrites the paths: one UPDATE per deleted node with
     surviving descendants, whatever their number.
     """
@@ -274,6 +276,16 @@ class TestTreeDelete:
     def test_adopt_delete_children(self, django_assert_num_queries):
         """Children, ADOPT's read, the FK UPDATE, DELETE, one rewrite."""
         n = 10
+        top = flat(AdoptNode, n, parent=AdoptNode.objects.create(name="root"))
+        with django_assert_num_queries(5):
+            top.delete()
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_adopt_delete_children_constant_in_n(self, n, django_assert_num_queries):
+        """N adopted children: one FK UPDATE per target, whatever N.
+
+        The children go to Django's field update as a QuerySet, not as a
+        list of keys sent in chunks of ``GET_ITERATOR_CHUNK_SIZE``."""
         top = flat(AdoptNode, n, parent=AdoptNode.objects.create(name="root"))
         with django_assert_num_queries(5):
             top.delete()
