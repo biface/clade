@@ -47,6 +47,10 @@ narrative guides ({doc}`../concepts/tree`, {doc}`../concepts/kinship`,
    :members:
    :show-inheritance:
 
+.. autoclass:: clade.fields.AddPathGistIndex
+   :members: database_forwards, database_backwards, state_forwards
+   :show-inheritance:
+
 .. autofunction:: clade.fields.lineage
 
 .. autofunction:: clade.fields.descent

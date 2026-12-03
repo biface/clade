@@ -31,6 +31,10 @@
 #                     Used whenever a LtreeField is involved in a migration,
 #                     so that SQLite and other backends are unaffected.
 #
+# AddPathGistIndex    Opt-in, state-less migration operation adding a GiST
+#                     index on the path field on PostgreSQL (no-op elsewhere),
+#                     which serves the ltree operators @> and <@ (#117).
+#
 # lineage(), descent()
 #                     Field factories returning the canonical path field and
 #                     the canonical ``parent`` foreign key of CladeNode. The
@@ -47,7 +51,7 @@
 #                     max_length (DD-020).
 #
 # Refs: DD-003 (#3), DD-013 (#40), DD-015 (#51), DD-016 (#56), DD-020 (#107),
-#       #113, #116
+#       #113, #116, #117
 # =============================================================================
 
 from __future__ import annotations
@@ -56,7 +60,8 @@ import functools
 from typing import Any, Literal
 
 from django.core.exceptions import ImproperlyConfigured
-from django.db import DataError, migrations, models
+from django.db import DataError, NotSupportedError, migrations, models
+from django.db.migrations.operations.base import Operation
 from django.db.models import Lookup
 from django.db.models.functions import Cast, Concat, Substr
 
@@ -70,7 +75,8 @@ class LtreeField(models.CharField):
 
     On PostgreSQL, ``db_type()`` returns ``"ltree"``, enabling:
 
-    - Native ltree indexing (GiST / GIN) — activated at v0.8.0.
+    - Native ltree indexing: an opt-in GiST index through the
+      ``AddPathGistIndex`` migration operation (v0.8.0).
     - Native ltree operators in ``NodeQuerySet`` — introduced at v0.3.0.
 
     On all other backends (SQLite, MySQL, …), the field behaves as a
@@ -428,6 +434,113 @@ class ConditionalAlterField(migrations.AlterField):
         """Return a human-readable description for ``showmigrations``."""
         vendors = ", ".join(self.vendors)
         return f"{super().describe()} (conditional on: {vendors})"
+
+
+class AddPathGistIndex(Operation):
+    """Add a GiST index on a model's path field, on PostgreSQL only.
+
+    The B-tree index of the path field (``db_index=True``) serves equality
+    and ordering, but ``ltree``'s B-tree operator class has neither ``@>``
+    (``ancestors_of()``) nor ``<@`` (``descendants_of()``, the
+    ``descends_from`` lookup): on PostgreSQL these filters read the whole
+    table. A GiST index (``ltree``'s default ``gist_ltree_ops``) serves
+    them. It is opt-in: add the operation to one of your own migrations::
+
+        from clade.fields import AddPathGistIndex
+
+        class Migration(migrations.Migration):
+            dependencies = [("orgs", "0003_department")]
+            operations = [AddPathGistIndex(model_name="department")]
+
+    The operation is state-less: the index is not recorded in the migration
+    state nor in ``Meta.indexes``, so ``makemigrations`` never proposes to
+    remove it. It runs on PostgreSQL only and emits no SQL elsewhere, so the
+    same migration applies on every backend. It is reversible.
+
+    Parameters
+    ----------
+    model_name : str
+        Name of the ``CladeNode`` model, as in Django's operations. Its
+        path field is found by ``get_path_field()``, renamed or not.
+    name : str, optional
+        Name of the index. Defaults to the name Django gives a ``GistIndex``
+        on that table and column (deterministic, suffix ``_gist``).
+    concurrently : bool
+        Build and drop the index with ``CONCURRENTLY``, without locking
+        writes. PostgreSQL cannot do it inside a transaction: the migration
+        must declare ``atomic = False``, otherwise ``NotSupportedError`` is
+        raised.
+    """
+
+    reversible = True
+    reduces_to_sql = True
+
+    def __init__(
+        self, model_name: str, name: str | None = None, concurrently: bool = False
+    ):
+        self.model_name = model_name
+        self.name = name
+        self.concurrently = concurrently
+
+    def state_forwards(self, app_label, state):
+        """Leave the migration state untouched (state-less operation)."""
+
+    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+        """Create the index on PostgreSQL; do nothing elsewhere."""
+        if schema_editor.connection.vendor != "postgresql":
+            return
+        self._ensure_not_in_transaction(schema_editor)
+        model, index = self._index(app_label, to_state)
+        # What the PostgreSQL editor's add_index(concurrently=...) runs; the
+        # base editor's signature has no such argument.
+        sql = index.create_sql(model, schema_editor, concurrently=self.concurrently)
+        schema_editor.execute(sql, params=None)
+
+    def database_backwards(self, app_label, schema_editor, from_state, to_state):
+        """Drop the index on PostgreSQL; do nothing elsewhere."""
+        if schema_editor.connection.vendor != "postgresql":
+            return
+        self._ensure_not_in_transaction(schema_editor)
+        model, index = self._index(app_label, from_state)
+        sql = index.remove_sql(model, schema_editor, concurrently=self.concurrently)
+        schema_editor.execute(sql)
+
+    def _index(self, app_label, state):
+        """The model of *state* and the GiST index on its path field."""
+        # Imported here: projects off PostgreSQL never load contrib.postgres.
+        from django.contrib.postgres.indexes import GistIndex
+
+        model = state.apps.get_model(app_label, self.model_name)
+        field_name: str = get_path_field(model).name  # type: ignore[assignment]
+        index = GistIndex(fields=[field_name], name=self.name or "")
+        if not self.name:
+            index.set_name_with_model(model)
+        return model, index
+
+    def _ensure_not_in_transaction(self, schema_editor):
+        if self.concurrently and schema_editor.connection.in_atomic_block:
+            raise NotSupportedError(
+                "AddPathGistIndex(concurrently=True) cannot run inside a "
+                "transaction: set atomic = False on the Migration."
+            )
+
+    def deconstruct(self):
+        """Return operation deconstruction for migration serialisation.
+
+        Django's migration writer imports the class from its module
+        (``clade.fields``) and calls it by the name returned here.
+        """
+        kwargs: dict[str, Any] = {"model_name": self.model_name}
+        if self.name:
+            kwargs["name"] = self.name
+        if self.concurrently:
+            kwargs["concurrently"] = True
+        return self.__class__.__name__, [], kwargs
+
+    def describe(self) -> str:
+        """Return a human-readable description for ``showmigrations``."""
+        how = " concurrently" if self.concurrently else ""
+        return f"Add a GiST index{how} on the path of {self.model_name} (PostgreSQL)"
 
 
 # =============================================================================

@@ -106,6 +106,44 @@ tree support when it's available (PostgreSQL + `ltree`), and fall back to a
 pure-Django implementation that still gives correct, single-query behaviour
 everywhere else.
 
+(gist-index)=
+### Indexing on PostgreSQL
+
+The path field carries an ordinary B-tree index (`db_index=True`). On SQLite
+and MariaDB it serves every query above: `descends_from` is a range on the
+indexed column there. On PostgreSQL, `ancestors_of()` and `descendants_of()`
+use the `ltree` operators `@>` and `<@`, and the B-tree operator class of
+`ltree` has neither of them (see the
+[ltree documentation](https://www.postgresql.org/docs/current/ltree.html)):
+without another index, these filters read the whole table. A GiST index
+serves both.
+
+That index is opt-in. Add the `AddPathGistIndex` operation to one of your own
+migrations:
+
+```python
+from django.db import migrations
+
+from clade.fields import AddPathGistIndex
+
+
+class Migration(migrations.Migration):
+    dependencies = [("orgs", "0003_department")]
+    operations = [AddPathGistIndex(model_name="department")]
+```
+
+- It indexes the model's path field, whatever its name.
+- It runs on PostgreSQL only: on other backends it does nothing, so the same
+  migration applies everywhere.
+- It is not recorded in the migration state, so `makemigrations` never
+  proposes to remove it; it is reversible.
+- `concurrently=True` builds the index without locking writes. PostgreSQL
+  cannot do that inside a transaction, so the migration must set
+  `atomic = False`.
+
+A GiST index costs space and slows writes, as any index does. The
+performance guide weighs it against the reads it serves.
+
 (path-length)=
 ## Path length, depth and renaming
 
