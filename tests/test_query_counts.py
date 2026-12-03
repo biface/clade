@@ -13,7 +13,9 @@
 #   any CASCADE delete            one SELECT less per node #114
 #   siblings / piblings / niblings  2 / 3 / 2  -> 1        #115
 #   siblings of a root            1          -> 0          #115
-#   Affinity save, value unchanged  rewrites the group       #119
+#   Affinity resave, rule fields unchanged  rewrites the group
+#                                            -> 2 (snapshot) #119
+#   Affinity save, update_fields without rule field  -> 1  #119
 #
 # Constant-in-N proofs run the same operation at N=10 and N=1000 and expect
 # the same count. The N axis is chosen so that it measures what clade does,
@@ -47,7 +49,7 @@
 # Affinity INSERT batches follow clade._batching.insert_batch_size() since
 # #128; MariaDB's max_allowed_packet is read once by the autouse fixture.
 #
-# Refs: DD-020 (#107), #110, #113, #114, #115, #128
+# Refs: DD-020 (#107), #110, #113, #114, #115, #119, #128
 # =============================================================================
 
 import math
@@ -438,19 +440,65 @@ class TestAffinityDirectedWrites:
 
     @pytest.mark.parametrize("n", SIZES)
     def test_source_resave_unchanged(self, n, django_assert_num_queries):
-        """Baseline: the unchanged group is deleted and rewritten. #119."""
+        """The UPDATE and the snapshot of the rule fields; no Affinity write.
+
+        v0.7.0 deleted and rewrote the group: 6 + its INSERT batches (#119).
+        """
         projects(n, lead="L")
         dept = reload(AffinityDepartment.objects.create(name="dept", manager="L"))
-        with django_assert_num_queries(6 + affinity_insert_batches(n)):
+        with django_assert_num_queries(2):
+            dept.save()
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_source_save_without_rule_field(self, n, django_assert_num_queries):
+        """update_fields names no rule field: the UPDATE only (#119)."""
+        projects(n, lead="L")
+        dept = reload(AffinityDepartment.objects.create(name="dept", manager="L"))
+        dept.name = "renamed"
+        with django_assert_num_queries(1):
+            dept.save(update_fields=["name"])
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_source_change_one_rule(self, n, django_assert_num_queries):
+        """Only "management" changes: its group is rewritten, "geo" is left alone.
+
+        UPDATE, snapshot, DELETE of the old rows, read of the new partners,
+        their INSERT batches (#119).
+        """
+        projects(n, lead="M")
+        dept = reload(
+            AffinityDepartment.objects.create(name="dept", manager="L", region="X")
+        )
+        dept.manager = "M"
+        with django_assert_num_queries(4 + affinity_insert_batches(n)):
             dept.save()
 
     @pytest.mark.parametrize("n", SIZES)
     def test_target_resave_constant(self, n, django_assert_num_queries):
-        """A target with one matching source, among n projects sharing the value."""
+        """A target with one matching source, among n projects sharing the value.
+
+        v0.7.0 rewrote the target's rows under its three rules: 7 + one
+        INSERT batch (#119).
+        """
         projects(n, lead="L")
         AffinityDepartment.objects.create(name="dept", manager="L")
         project = AffinityProject.objects.get(title="p-0")
-        with django_assert_num_queries(7 + affinity_insert_batches(1)):
+        with django_assert_num_queries(2):
+            project.save()
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_target_change_constant(self, n, django_assert_num_queries):
+        """The target's "lead" changes: only the rule naming it on lead runs.
+
+        UPDATE, snapshot, DELETE of its "management" row, read of the
+        sources with the new value, one INSERT batch (#119).
+        """
+        projects(n, lead="L")
+        AffinityDepartment.objects.create(name="dept", manager="L")
+        AffinityDepartment.objects.create(name="other", manager="M")
+        project = AffinityProject.objects.get(title="p-0")
+        project.lead = "M"
+        with django_assert_num_queries(4 + affinity_insert_batches(1)):
             project.save()
 
     @pytest.mark.parametrize("n", SIZES)
@@ -484,13 +532,49 @@ class TestAffinitySharedWrites:
 
     @pytest.mark.parametrize("n", SIZES)
     def test_source_resave_unchanged(self, n, django_assert_num_queries):
-        """Baseline: the group and its closure are rewritten. #119, #121."""
+        """The UPDATE and the snapshot; neither the group nor its closure runs.
+
+        v0.7.0 rewrote the group and its closure: 8 + the INSERT batches of
+        the group and of the derived row (#119).
+        """
         projects(n, cost_center="X")
         dept = reload(AffinityDepartment.objects.create(name="dept", region="X"))
         AffinityDepartmentAlt.objects.create(name="alt", zone="X")
-        with django_assert_num_queries(
-            8 + affinity_insert_batches(n) + affinity_insert_batches(1)
-        ):
+        with django_assert_num_queries(2):
+            dept.save()
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_unshared_change_leaves_closure_alone(self, n, django_assert_num_queries):
+        """Only "management" changes: no closure read for "geo" (#119).
+
+        UPDATE, snapshot, DELETE, read of the new partners, their INSERT
+        batches.
+        """
+        projects(n, cost_center="X", lead="M")
+        dept = reload(
+            AffinityDepartment.objects.create(name="dept", region="X", manager="L")
+        )
+        AffinityDepartmentAlt.objects.create(name="alt", zone="X")
+        dept.manager = "M"
+        with django_assert_num_queries(4 + affinity_insert_batches(n)):
+            dept.save()
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_shared_change_recloses(self, n, django_assert_num_queries):
+        """The "geo" value changes from X to a value no project holds.
+
+        Snapshot, UPDATE, closure read before, DELETE, read of the new
+        partners (none), closure read after, then for the "X" group the
+        wipe of its derived rows and the read of the group; the new value
+        has no rows, so no group to close (#119).
+        """
+        projects(n, cost_center="X", lead="L")
+        dept = reload(
+            AffinityDepartment.objects.create(name="dept", region="X", manager="L")
+        )
+        AffinityDepartmentAlt.objects.create(name="alt", zone="X")
+        dept.region = "Y"
+        with django_assert_num_queries(8):
             dept.save()
 
     @pytest.mark.parametrize("n", SIZES)
@@ -538,15 +622,17 @@ class TestAffinitySymmetricWrites:
             AffinityTranslation.objects.create(title="null")
 
     def test_resave_unchanged(self, group, django_assert_num_queries):
-        """Baseline: the member's rows are deleted and rewritten. #119."""
+        """The UPDATE and the snapshot. v0.7.0 deleted and rewrote the
+        member's rows: 3 + their INSERT batches (#119)."""
         member = AffinityTranslation.objects.get(title="t-0")
-        with django_assert_num_queries(3 + affinity_insert_batches(self.N - 1)):
+        with django_assert_num_queries(2):
             member.save()
 
     def test_change_value_leaving_group(self, group, django_assert_num_queries):
+        """UPDATE, snapshot (#119), DELETE, read of the new partners (none)."""
         member = AffinityTranslation.objects.get(title="t-0")
         member.order_id = "elsewhere"
-        with django_assert_num_queries(3):
+        with django_assert_num_queries(4):
             member.save()
 
     def test_delete_member(self, group, django_assert_num_queries):
