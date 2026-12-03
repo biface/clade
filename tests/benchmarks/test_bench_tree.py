@@ -16,8 +16,14 @@
 #             first node of the last level (it has siblings, piblings,
 #             niblings and cousins at every N of the grid).
 #
+# GiST variant (#117), PostgreSQL only: the operations served by the ltree
+# operators (ancestors, descendants, cousins) and two writes (the index's
+# cost) run again, reported as "<op>_gist", after AddPathGistIndex is applied
+# to the benchmark table inside the test transaction, which rolls it back.
+# The rows without the index stay comparable with the baseline run.
+#
 # Refs: DD-020 (#107), DD-006 (#6), DD-013 (#40), DD-014 (#41), DD-016,
-#       #111
+#       #111, #117
 # =============================================================================
 
 from __future__ import annotations
@@ -25,8 +31,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
-from django.db import DatabaseError, transaction
+from django.apps import apps
+from django.db import DatabaseError, connection, transaction
+from django.db.migrations.state import ProjectState
 
+from clade.fields import AddPathGistIndex
 from tests.benchmarks._support import (
     BRANCHING,
     CHAIN_GRID,
@@ -196,6 +205,36 @@ def test_tree_operation(benchmark, bench_tree, op):
     measure(
         benchmark,
         op=op,
+        shape=bench_tree.shape,
+        n=bench_tree.n,
+        prepare=lambda: prepare(bench_tree),
+        action=action,
+    )
+
+
+_GIST_OPS = ["ancestors", "descendants", "cousins", "reparent_subtree", "create_leaf"]
+
+
+def _add_gist_index() -> None:
+    """Apply the shipped operation to BenchNode's table, then analyse it."""
+    state = ProjectState.from_apps(apps)
+    with connection.schema_editor() as editor:
+        AddPathGistIndex(model_name="benchnode").database_forwards(
+            "tests", editor, state, state
+        )
+    analyze_tables(BenchNode)
+
+
+@pytest.mark.skipif(
+    connection.vendor != "postgresql", reason="GiST index: PostgreSQL only (#117)"
+)
+@pytest.mark.parametrize("op", _GIST_OPS)
+def test_tree_operation_gist(benchmark, bench_tree, op):
+    _add_gist_index()
+    prepare, action = _OPS[op]
+    measure(
+        benchmark,
+        op=f"{op}_gist",
         shape=bench_tree.shape,
         n=bench_tree.n,
         prepare=lambda: prepare(bench_tree),
