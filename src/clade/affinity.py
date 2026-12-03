@@ -46,11 +46,12 @@
 # save() are repaired by the rebuild tools (#122), not by a resave.
 #
 # Refs: DD-004 (#4), DD-005 (#5, amended 2026-08 — allowlist), DD-020 (#107),
-#       #66, #109, #119, #128
+#       #66, #109, #119, #120, #128
 # =============================================================================
 
 from __future__ import annotations
 
+from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, cast
 
 from django.contrib.contenttypes.fields import GenericForeignKey
@@ -278,6 +279,15 @@ class Affinity(models.Model):
 _source_registry: dict[type[Model], list[AffinityRule]] = {}
 _target_registry: dict[type[Model], list[tuple[type[Model], AffinityRule]]] = {}
 
+# Derived from the registry once, rebuilt with it (#120): the save and
+# delete paths read these tables and never walk the registry nor resolve
+# a rule's target. Content type ids are not kept: they belong to a
+# database, and Django's ContentType cache serves them without a query
+# once warm.
+_rule_targets: dict[AffinityRule, type[Model]] = {}
+_pivot_models: dict[str, frozenset[type[Model]]] = {}
+_shared_channels: dict[type[Model], frozenset[str]] = {}
+
 
 def _build_registry() -> tuple[
     dict[type[Model], list[AffinityRule]],
@@ -309,6 +319,67 @@ def _build_registry() -> tuple[
     return source_registry, target_registry
 
 
+def _build_tables(
+    source_registry: dict[type[Model], list[AffinityRule]],
+    target_registry: dict[type[Model], list[tuple[type[Model], AffinityRule]]],
+) -> tuple[
+    dict[AffinityRule, type[Model]],
+    dict[str, frozenset[type[Model]]],
+    dict[type[Model], frozenset[str]],
+]:
+    """Resolve, once, what the save and delete paths need (#120).
+
+    Returns each rule's target model, the consented pivots of each
+    channel, and each model's channels that have at least one pivot.
+
+    A consented pivot under a channel is a model touched by more than one
+    distinct ``AffinityRule`` (as source or target), every one of which
+    carries ``shared=True``. Mirrors ``clade.E003``'s own graph
+    (``checks.py``), rebuilt here rather than imported, to avoid a
+    dependency from ``clade/affinity.py`` on ``clade/checks.py``. A model
+    touched by only one rule under a channel is never a valid pivot —
+    DD-018's closure connects two *different* declared relationships
+    through a shared model; it is not triggered by a single relationship
+    fanning out to several matching instances. Rules are counted by
+    identity, so a rule that names its own declaring model as its target
+    does not inflate the degree to 2 from a single edge.
+    """
+    rule_targets: dict[AffinityRule, type[Model]] = {}
+    incident: dict[str, dict[type[Model], dict[int, AffinityRule]]] = {}
+    for source, rules in source_registry.items():
+        for rule in rules:
+            target = rule_targets.setdefault(rule, rule.get_target_model())
+            by_model = incident.setdefault(rule.channel, {})
+            by_model.setdefault(source, {})[id(rule)] = rule
+            by_model.setdefault(target, {})[id(rule)] = rule
+
+    pivot_models = {
+        channel: frozenset(
+            model
+            for model, rules_by_id in by_model.items()
+            if len(rules_by_id) > 1 and all(r.shared for r in rules_by_id.values())
+        )
+        for channel, by_model in incident.items()
+    }
+
+    shared_channels: dict[type[Model], frozenset[str]] = {}
+    for model in set(source_registry) | set(target_registry):
+        channels = {rule.channel for rule in source_registry.get(model, [])}
+        channels |= {rule.channel for _, rule in target_registry.get(model, [])}
+        shared_channels[model] = frozenset(
+            channel for channel in channels if pivot_models.get(channel)
+        )
+
+    return rule_targets, pivot_models, shared_channels
+
+
+def _target_of(rule: AffinityRule) -> type[Model]:
+    """*rule*'s target model, from the table built at ``ready()``; a rule
+    outside the registry is resolved on the spot."""
+    target = _rule_targets.get(rule)
+    return target if target is not None else rule.get_target_model()
+
+
 def register_affinity_signals() -> None:
     """Build the Affinity registry and wire post_save/post_delete.
 
@@ -317,7 +388,9 @@ def register_affinity_signals() -> None:
     named as a target by at least one rule (passive target) — the
     bidirectional coverage required by DD-005 §Maintenance. ``pre_save``
     takes the snapshot of the rule fields that ``post_save`` compares
-    with (#119).
+    with (#119). The tables the save and delete paths read (rule
+    targets, consented pivots, shared channels) are rebuilt here, with
+    the registry (#120).
 
     Safe to call more than once (e.g. app reload in tests): signal
     connections use ``dispatch_uid`` and Django's ``Signal.connect()`` is
@@ -326,7 +399,11 @@ def register_affinity_signals() -> None:
     from django.db.models.signals import post_delete, post_save, pre_save
 
     global _source_registry, _target_registry
+    global _rule_targets, _pivot_models, _shared_channels
     _source_registry, _target_registry = _build_registry()
+    _rule_targets, _pivot_models, _shared_channels = _build_tables(
+        _source_registry, _target_registry
+    )
 
     connected_models = set(_source_registry) | set(_target_registry)
 
@@ -385,10 +462,7 @@ def _is_symmetric_self_rule(source_model: type[Model], rule: AffinityRule) -> bo
     (``local_field != target_field``) is directed: ``p -> q`` and
     ``q -> p`` are two distinct facts, handled like any other rule.
     """
-    return (
-        rule.local_field == rule.target_field
-        and rule.get_target_model() is source_model
-    )
+    return rule.local_field == rule.target_field and _target_of(rule) is source_model
 
 
 def _sync_source_instance(
@@ -422,7 +496,7 @@ def _sync_source_instance(
     if value is None:
         return  # NULL never matches — nothing to recreate.
 
-    target_model = rule.get_target_model()
+    target_model = _target_of(rule)
     ct_target = ContentType.objects.get_for_model(target_model)
     matches = (
         _default_manager(target_model)
@@ -698,39 +772,10 @@ def on_affinity_delete(sender, instance, **kwargs) -> None:
 # =============================================================================
 
 
-def _consented_pivot_models(channel: str) -> set[type[Model]]:
-    """Models that are genuine declared-rule junctions under *channel*:
-    touched by more than one distinct ``AffinityRule`` (as source or
-    target), every one of which carries ``shared=True``.
-
-    Mirrors ``clade.E003``'s own graph (``checks.py``), rebuilt here
-    from ``_source_registry`` rather than imported, to avoid a
-    dependency from ``clade/affinity.py`` on ``clade/checks.py``. A
-    model touched by only one rule under *channel* is never a valid
-    pivot — DD-018's closure connects two *different* declared
-    relationships through a shared model; it is not triggered by a
-    single relationship fanning out to several matching instances.
-    Deduplicates by rule identity so a rule that names its own
-    declaring model as its target does not inflate degree to 2 from a
-    single edge.
-    """
-    incident: dict[type[Model], dict[int, AffinityRule]] = {}
-    for source, rules in _source_registry.items():
-        for rule in rules:
-            if rule.channel != channel:
-                continue
-            try:
-                target = rule.get_target_model()
-            except LookupError:
-                continue
-            incident.setdefault(source, {})[id(rule)] = rule
-            incident.setdefault(target, {})[id(rule)] = rule
-
-    return {
-        model
-        for model, rules_by_id in incident.items()
-        if len(rules_by_id) > 1 and all(r.shared for r in rules_by_id.values())
-    }
+def _consented_pivot_models(channel: str) -> frozenset[type[Model]]:
+    """Models that are genuine declared-rule junctions under *channel*,
+    read from the table built at ``ready()`` (see ``_build_tables``)."""
+    return _pivot_models.get(channel, frozenset())
 
 
 def _consented_pivot_content_type_ids(channel: str) -> set[int]:
@@ -883,8 +928,8 @@ def _values_for_instances(instances, channel: str) -> set[str]:
 # direct rows, extended here to derived ones.
 #
 # _shared_channels_for()          Which of *model*'s channels can ever
-#                                  need this (cheap pre-filter, reuses
-#                                  _consented_pivot_models).
+#                                  need this (one lookup in the table
+#                                  built at ready(), #120).
 # _instance_values_by_channel()   channel -> {value, ...} snapshot for
 #                                  one instance, at a point in time.
 # _merge_channel_values()         Union several such snapshots.
@@ -893,21 +938,19 @@ def _values_for_instances(instances, channel: str) -> set[str]:
 # =============================================================================
 
 
-def _shared_channels_for(model: type[Model]) -> set[str]:
+def _shared_channels_for(model: type[Model]) -> frozenset[str]:
     """Channels *model* participates in (as source or target) that have
     at least one genuine consented pivot (``_consented_pivot_models``)
     — the only channels where a save/delete on *model* could ever
     affect a derived row. Empty for the common case of a project with
-    no declared-rule junction at all, making the save/delete hot path
-    a single dict lookup.
+    no declared-rule junction at all. Read from the table built at
+    ``ready()`` (#120): the save/delete hot path is a single dict lookup.
     """
-    channels = {rule.channel for rule in _source_registry.get(model, [])}
-    channels |= {rule.channel for _, rule in _target_registry.get(model, [])}
-    return {channel for channel in channels if _consented_pivot_models(channel)}
+    return _shared_channels.get(model, frozenset())
 
 
 def _instance_values_by_channel(
-    instance, model: type[Model], channels: set[str]
+    instance, model: type[Model], channels: AbstractSet[str]
 ) -> dict[str, set[str]]:
     """Snapshot: ``channel -> {value, ...}`` for *instance*, restricted
     to *channels*, from whatever ``Affinity`` rows reference it (either
