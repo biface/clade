@@ -233,6 +233,13 @@ class Affinity(models.Model):
                 fields=["content_type_b", "object_id_b", "channel", "value"],
                 name="clade_affin_side_b_idx",
             ),
+            # The closure reads, wipes and lists one (channel, value) group
+            # at a time (DD-018); the side indexes start with a content type
+            # and cannot serve it (DD-020, #118).
+            models.Index(
+                fields=["channel", "value"],
+                name="clade_affin_channel_value_idx",
+            ),
         ]
 
     def __repr__(self) -> str:  # pragma: no cover — debugging aid only
