@@ -95,14 +95,11 @@ Categorie.objects.descendants_of(racine)
 
 # Stratégies de suppression
 from clade.deletion import ADOPT
+from clade.fields import descent
 
 class Departement(CladeNode):
     nom = models.CharField(max_length=255)
-    parent = models.ForeignKey(
-        "self", null=True, blank=True,
-        on_delete=ADOPT,          # re-parentifie les enfants à la suppression
-        related_name="children",
-    )
+    parent = descent(on_delete=ADOPT)   # re-parentifie les enfants à la suppression
 
 # Parenté étendue (v0.4.0) — pibling, nibling, cousin
 grandparent = Categorie.objects.create(nom="Grand-parent")
@@ -235,6 +232,51 @@ changent — supprimer ou modifier l'instance pont les recalcule.
 Voir [l'issue #5](https://gitlab.com/open-works/clade/-/issues/5) (DD-005)
 et [l'issue #88](https://gitlab.com/open-works/clade/-/issues/88) (DD-018)
 pour la justification complète.
+
+---
+
+## Performance et maintenance (v0.8.0)
+
+**Longueur du chemin et profondeur.** Le champ de chemin contient
+255 caractères par défaut. La profondeur atteignable dépend de cette
+longueur et de la largeur des clés primaires : `(longueur + 1) // (chiffres + 1)`
+niveaux, soit environ 42 niveaux avec des clés à 5 chiffres. clade refuse un
+chemin qui ne tient pas (`PathLengthError`) au lieu de laisser le moteur en
+décider. Un modèle qui a besoin de plus de profondeur redéclare son champ de
+chemin avec la fabrique `lineage()` ; `descent()` fait de même pour `parent` :
+
+```python
+from clade.fields import descent, lineage
+from clade.deletion import ADOPT
+
+
+class Departement(CladeNode):
+    nom = models.CharField(max_length=255)
+    path = lineage(max_length=1024)
+    parent = descent(on_delete=ADOPT)
+```
+
+**Écritures qui contournent `save()`.** `bulk_create()`, `QuerySet.update()`,
+le SQL brut et `loaddata` laissent les chemins et les lignes d'Affinité en
+l'état. Les outils de reconstruction les vérifient et les réparent :
+
+```bash
+python manage.py clade_rebuild --check    # rapport seul ; code de sortie 1 en cas d'écart
+python manage.py clade_rebuild            # recalcule chemins et lignes d'Affinité
+```
+
+Les mêmes outils sont disponibles sous la forme `clade.rebuild_paths()` et
+`clade.rebuild_affinities()`.
+
+**PostgreSQL.** Les requêtes d'ancêtres et de cousins ont besoin d'un index
+GiST sur le chemin pour rester constantes sur une grande table. Il est
+optionnel : ajouter l'opération `clade.fields.AddPathGistIndex` à l'une de
+vos migrations.
+
+Le guide de performance (en anglais,
+[`docs/source/concepts/performance.md`](docs/source/concepts/performance.md))
+donne la croissance mesurée de chaque opération, le moment d'ajouter l'index
+GiST, le coût des groupes d'Affinité et les notes de mise à jour vers 0.8.0.
 
 ---
 

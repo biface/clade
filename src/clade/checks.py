@@ -1,5 +1,6 @@
 # =============================================================================
-# clade/checks.py — django.core.checks registrations for Affinity.
+# clade/checks.py — django.core.checks registrations for Affinity and for
+# the path field and parent foreign key of CladeNode models.
 #
 # clade.E001   channel must be unique within a single model's
 #              affinity_rules list (DD-005 §Declaration).
@@ -10,18 +11,27 @@
 #              act as a pivot for declared-rule graph closure under a
 #              given channel (DD-018 §Guard against accidental chaining).
 #
-# All three checks fail at `manage.py check` / CI startup — never
+# clade.W001   the path field or the ``parent`` foreign key lacks an
+#              attribute clade relies on (DD-020). Judged on attributes,
+#              not on how the field was written.
+# clade.E004   the path field is renamed but ``Meta.ordering`` still names
+#              "path", typically inherited from CladeNode.Meta (DD-020).
+#
+# All checks fail (or warn) at `manage.py check` / CI startup — never
 # silently at write time or from instance data. Registered from
 # CladeConfig.ready() via django.core.checks.register().
 #
-# Refs: DD-005 (#5, amendment: field-type allowlist), DD-018 (#88)
+# Refs: DD-005 (#5, amendment: field-type allowlist), DD-018 (#88),
+#       DD-020 (#107), #116
 # =============================================================================
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from django.core.checks import Error
+from django.core.checks import Error, Warning
+from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
+from django.db import models
 
 if TYPE_CHECKING:
     from clade.affinity import AffinityRule
@@ -236,4 +246,153 @@ def check_affinity_shared_channel_consent(app_configs, **kwargs):
                     id="clade.E003",
                 )
             )
+    return errors
+
+
+# =============================================================================
+# Path field and parent foreign key (DD-020, #116)
+# =============================================================================
+
+
+def _iter_cladenode_models():
+    """Yield every concrete CladeNode subclass."""
+    from clade._discovery import iter_concrete_subclasses
+    from clade.models import CladeNode
+
+    yield from iter_concrete_subclasses(CladeNode)
+
+
+def _resolve_path_field(model):
+    """Return the model's path field, or ``None`` if it cannot be resolved.
+
+    A model with zero or several ``LtreeField`` raises
+    ``ImproperlyConfigured`` at its first hierarchy operation; the checks
+    below leave that case to runtime.
+    """
+    from clade.fields import get_path_field
+
+    try:
+        return get_path_field(model)
+    except ImproperlyConfigured:
+        return None
+
+
+def check_path_fields(app_configs, **kwargs):
+    """clade.W001 — path field and ``parent`` with their canonical attributes.
+
+    clade relies on these attributes, whatever the field's length, name,
+    ``on_delete`` or ``related_name``:
+
+    - path field: ``blank=True``, ``editable=False``, ``db_index=True``;
+    - ``parent``: a ``ForeignKey`` to the model itself, ``null=True``,
+      ``blank=True``.
+
+    Cosmetic attributes (``verbose_name``, ``help_text``) are ignored, so a
+    hand-written field with the canonical attributes passes. The factories
+    ``lineage()`` and ``descent()`` always produce them.
+    """
+    warnings: list[Warning] = []
+    for model in _iter_cladenode_models():
+        label = model._meta.label  # type: ignore[reportAttributeAccessIssue]
+
+        path_field = _resolve_path_field(model)
+        if path_field is not None:
+            missing = [
+                attribute
+                for attribute, ok in (
+                    ("blank=True", path_field.blank),
+                    ("editable=False", not path_field.editable),
+                    # db_index is set by Field.__init__; django-stubs omits it.
+                    (
+                        "db_index=True",
+                        path_field.db_index,  # type: ignore[reportAttributeAccessIssue]
+                    ),
+                )
+                if not ok
+            ]
+            if missing:
+                warnings.append(
+                    Warning(
+                        f"{label}.{path_field.name} is the path field but "
+                        f"lacks {', '.join(missing)}.",
+                        hint=(
+                            f"Declare it with {path_field.name} = "
+                            f"lineage(max_length={path_field.max_length}) "
+                            "(clade.fields.lineage)."
+                        ),
+                        obj=model,
+                        id="clade.W001",
+                    )
+                )
+
+        problem = _parent_problem(model)
+        if problem:
+            warnings.append(
+                Warning(
+                    f"{label}.parent {problem}.",
+                    hint=(
+                        "Declare it with parent = descent() or "
+                        "descent(on_delete=ADOPT) (clade.fields.descent)."
+                    ),
+                    obj=model,
+                    id="clade.W001",
+                )
+            )
+    return warnings
+
+
+def _parent_problem(model) -> str:
+    """Describe what makes ``model.parent`` non-canonical, or return ``""``."""
+    try:
+        field = model._meta.get_field("parent")
+    except FieldDoesNotExist:
+        return "is missing"
+    if not isinstance(field, models.ForeignKey):
+        return "is not a ForeignKey"
+    remote = field.remote_field
+    if remote is None or remote.model is not field.model:
+        return "is not a foreign key to the model itself"
+    missing = [
+        attribute
+        for attribute, ok in (("null=True", field.null), ("blank=True", field.blank))
+        if not ok
+    ]
+    if missing:
+        return f"lacks {', '.join(missing)}"
+    return ""
+
+
+def check_path_ordering(app_configs, **kwargs):
+    """clade.E004 — a renamed path field must not be ordered on as "path".
+
+    ``CladeNode.Meta.ordering`` is ``["path"]``. A model that renames the
+    path field and inherits ``Meta`` from ``CladeNode`` still orders on
+    "path": Django reports ``models.E015`` when no field has that name, and
+    orders on the wrong field silently when another field has it. Ascending
+    and descending entries are both reported.
+    """
+    errors: list[Error] = []
+    for model in _iter_cladenode_models():
+        path_field = _resolve_path_field(model)
+        if path_field is None or path_field.name == "path":
+            continue
+        meta = model._meta  # type: ignore[reportAttributeAccessIssue]
+        ordering = meta.ordering or []
+        if not any(
+            isinstance(entry, str) and entry.lstrip("-") == "path" for entry in ordering
+        ):
+            continue
+        label = meta.label
+        errors.append(
+            Error(
+                f"{label} renames its path field to {path_field.name!r} but "
+                f"Meta.ordering still names 'path': {list(ordering)!r}.",
+                hint=(
+                    f"Order on the renamed field: ordering = "
+                    f"[{path_field.name!r}] in {model.__name__}.Meta."
+                ),
+                obj=model,
+                id="clade.E004",
+            )
+        )
     return errors

@@ -18,28 +18,82 @@
 #
 #   Other        Uses portable Django ORM queries:
 #                  ancestors_of  → path__in=[list of ancestor paths]
-#                  descendants_of → path__startswith=node.path + "."
+#                  descendants_of → path__descends_from=node.path (#125)
 #
 # The dispatch is transparent to the caller — the public API is identical
 # on all backends. The developer never interacts with connection.vendor.
 #
 # LtreeField detection
 # --------------------
-# NodeQuerySet locates the LtreeField dynamically via _path_field().
-# This allows CladeNode subclasses to rename the field without breaking
-# clade. Exactly one LtreeField per model is enforced at runtime.
+# NodeQuerySet locates the LtreeField through get_path_field(), the
+# resolver shared with the path-maintenance signals (DD-020, #116). This
+# allows CladeNode subclasses to rename the field without breaking clade.
+# Exactly one LtreeField per model is enforced at runtime.
 #
-# Refs: DD-003 (#3), DD-013 (#40), DD-015, DD-016 (#56), #45
+# Kinship on parent_id
+# --------------------
+# siblings_of() and piblings_of() compare parent_id values and never load
+# the parent object; a root has no sibling, so two trees of a forest share
+# no kinship (#115). piblings_of() reads the grandparent's key from the
+# node's own path when that path matches the node (#131): the planner then
+# filters parent_id on a value and uses its index, where a subquery hid
+# the value and let PostgreSQL walk a whole flat family.
+#
+# Refs: DD-003 (#3), DD-013 (#40), DD-015, DD-016 (#56), DD-020 (#107), #45,
+#       #115, #116, #131
 # =============================================================================
 
 from __future__ import annotations
 
-from django.core.exceptions import ImproperlyConfigured
 from django.db import connection, models
-from django.db.models import Value
+from django.db.models import Subquery, Value
 from django.db.models.functions import Length, Replace
 
-from clade.fields import LtreeField, NLevel
+from clade.fields import LtreeField, NLevel, get_path_field
+
+
+def _cached_parent(node):
+    """*node*'s cached parent object, if it can stand for ``parent_id``.
+
+    ``None`` when the parent is not cached, when the cache no longer
+    matches ``parent_id``, or when the cached parent was deleted (Django
+    sets its primary key to ``None``): never a query.
+    """
+    field = node._meta.get_field("parent")
+    if not field.is_cached(node):
+        return None
+    parent = field.get_cached_value(node)
+    if parent is None or parent.pk is None or parent.pk != node.parent_id:
+        return None
+    return parent
+
+
+#: Returned by _grandparent_from_path() when the path cannot tell.
+_UNKNOWN = object()
+
+
+def _grandparent_from_path(node):
+    """The key of *node*'s grandparent as its path names it (#131).
+
+    Every label of a path is the key of a node (``_join()`` in
+    ``clade.signals``), so a path ``... .g.p.n`` names the grandparent
+    ``g``. ``None`` when the parent is a root (two labels); ``_UNKNOWN``
+    when the path cannot be trusted: not loaded (deferred), empty, or not
+    ending with the node's key and ``parent_id``, as when ``parent_id``
+    was changed in memory. Never a query.
+    """
+    field = get_path_field(type(node))
+    path = node.__dict__.get(field.attname)
+    if not path:
+        return _UNKNOWN
+    labels = path.split(".")
+    if (
+        len(labels) < 2
+        or labels[-1] != str(node.pk)
+        or labels[-2] != str(node.parent_id)
+    ):
+        return _UNKNOWN
+    return labels[-3] if len(labels) > 2 else None
 
 
 class NodeQuerySet(models.QuerySet):
@@ -48,27 +102,14 @@ class NodeQuerySet(models.QuerySet):
     # ── LtreeField detection ──────────────────────────────────────────────────
 
     def _path_field(self) -> LtreeField:
-        """Return the unique LtreeField on this model.
+        """Return the path field of this model (``get_path_field()``).
 
-        Locates the field dynamically so that CladeNode subclasses may
-        rename it without breaking clade. Raises ``ImproperlyConfigured``
-        if zero or more than one LtreeField is found.
+        The field may be renamed in CladeNode subclasses. Raises
+        ``ImproperlyConfigured`` if the model has zero or more than one
+        ``LtreeField``.
         """
         assert self.model is not None  # noqa: S101
-        ltree_fields = [
-            f for f in self.model._meta.get_fields() if isinstance(f, LtreeField)
-        ]
-        if len(ltree_fields) == 0:
-            raise ImproperlyConfigured(
-                f"{self.model.__name__} has no LtreeField. "
-                "CladeNode subclasses must not remove the path field."
-            )
-        if len(ltree_fields) > 1:
-            raise ImproperlyConfigured(
-                f"{self.model.__name__} has multiple LtreeField instances. "
-                "Only one LtreeField is allowed per CladeNode subclass."
-            )
-        return ltree_fields[0]  # type: ignore[return-value]
+        return get_path_field(self.model)
 
     # ── Traversal ─────────────────────────────────────────────────────────────
 
@@ -104,11 +145,9 @@ class NodeQuerySet(models.QuerySet):
     def descendants_of(self, node):
         """Return all descendants of *node* (children, grandchildren, …).
 
-        On PostgreSQL, uses the native ltree ``<@`` operator via the
-        ``descendant_of`` lookup registered on ``LtreeField``.
-
-        On other backends, uses a prefix search on the path field —
-        single SQL statement.
+        Uses the portable ``descends_from`` lookup: ltree ``<@`` on
+        PostgreSQL, an index-friendly range on the path elsewhere — single
+        SQL statement on every backend (#125).
 
         Returns an **unordered** QuerySet; call ``.order_by(field_name)``
         for depth-first ordering.
@@ -120,21 +159,23 @@ class NodeQuerySet(models.QuerySet):
         node_path = getattr(node, field_name)
         if not node_path:
             return self.none()
-        if connection.vendor == "postgresql":
-            return self.filter(**{f"{field_name}__descendant_of": node_path}).exclude(
-                pk=node.pk
-            )
-        return self.filter(**{f"{field_name}__startswith": node_path + "."})
+        return self.filter(**{f"{field_name}__descends_from": node_path})
 
     def siblings_of(self, node):
         """Return nodes sharing the same parent as *node*.
 
         *node* itself is excluded from the result.
 
-        Returns an empty QuerySet for root nodes (no common parent)
-        and for only-children.
+        Returns an empty QuerySet for root nodes and for only-children.
+        Roots have no parent: each starts its own family, and two roots
+        are not siblings (#115).
+
+        Filters on ``parent_id``: the parent is never loaded, and building
+        the QuerySet costs no query.
         """
-        return self.filter(parent=node.parent).exclude(pk=node.pk)
+        if node.parent_id is None:
+            return self.none()
+        return self.filter(parent_id=node.parent_id).exclude(pk=node.pk)
 
     def root_of(self, node):
         """Return the root of the tree containing *node*.
@@ -156,13 +197,42 @@ class NodeQuerySet(models.QuerySet):
         """Return siblings of *node*'s parent (gender-neutral aunt/uncle).
 
         Fixed degree only in v0.4.0 — no "grand-pibling" (see DD-016).
-        Delegates entirely to ``siblings_of()``; introduces no new SQL.
 
-        Returns an empty QuerySet if *node* is a root (no parent).
+        Returns an empty QuerySet if *node* is a root, or if its parent is
+        one (roots are not siblings, see ``siblings_of()``).
+
+        The parent is never loaded (#115); building the QuerySet costs no
+        query. The grandparent's key comes, in this order:
+
+        - from the cached parent object, still pointed to by ``parent_id``
+          and not deleted (Django sets a deleted instance's primary key to
+          ``None``);
+        - when no parent is cached, from the node's path, if it ends with
+          the node's key and ``parent_id`` (#131). Like ``ancestors_of()``,
+          this trusts the path the instance was loaded with;
+        - otherwise from a subquery on the parent's key, in the single
+          query that evaluates the QuerySet. A parent that is a root, or no
+          longer exists, yields ``NULL`` there, hence no row.
+
+        A cached parent that cannot be used (deleted, or no longer the one
+        ``parent_id`` names) marks a stale instance: its path is not read.
         """
         if node.parent_id is None:
             return self.none()
-        return self.siblings_of(node.parent)
+        parent = _cached_parent(node)
+        if parent is not None:
+            if parent.parent_id is None:
+                return self.none()
+            return self.filter(parent_id=parent.parent_id).exclude(pk=parent.pk)
+        if not node._meta.get_field("parent").is_cached(node):
+            grandparent = _grandparent_from_path(node)
+            if grandparent is None:
+                return self.none()
+            if grandparent is not _UNKNOWN:
+                return self.filter(parent_id=grandparent).exclude(pk=node.parent_id)
+        manager = type(node)._base_manager.using(self.db)
+        grandparent = manager.filter(pk=node.parent_id).values("parent_id")[:1]
+        return self.filter(parent_id=Subquery(grandparent)).exclude(pk=node.parent_id)
 
     def niblings_of(self, node):
         """Return children of *node*'s siblings (gender-neutral nephew/niece).
@@ -216,30 +286,22 @@ class NodeQuerySet(models.QuerySet):
             node_path if degree == 1 else ".".join(parts[: len(parts) - (degree - 1)])
         )
 
-        if connection.vendor == "postgresql":
-            # descendant_of (<@) is inclusive (DD-015 / #55 bugfix): excluding
-            # descendants of closer_ancestor_path also removes closer_ancestor_path
-            # itself and node's own branch — no separate self-exclusion needed.
-            return (
-                self.filter(**{f"{field_name}__descendant_of": ancestor_path})
-                .exclude(**{f"{field_name}__descendant_of": closer_ancestor_path})
-                .annotate(_nlevel=NLevel(field_name))
-                .filter(_nlevel=len(parts))
-            )
-
-        # Fallback: __startswith is exclusive of the prefix itself, so the
-        # degree == 1 case (closer_ancestor_path == node_path) needs an
-        # explicit equality exclusion to remove node itself.
-        return (
-            self.filter(**{f"{field_name}__startswith": ancestor_path + "."})
-            .exclude(**{f"{field_name}__startswith": closer_ancestor_path + "."})
+        # descends_from is strict (#125): the closer branch is excluded as
+        # its descendants plus closer_ancestor_path itself, which also removes
+        # node when degree == 1 (closer_ancestor_path == node_path).
+        candidates = (
+            self.filter(**{f"{field_name}__descends_from": ancestor_path})
+            .exclude(**{f"{field_name}__descends_from": closer_ancestor_path})
             .exclude(**{field_name: closer_ancestor_path})
-            .annotate(
-                _dots=Length(field_name)
-                - Length(Replace(field_name, Value("."), Value(""))),
-            )
-            .filter(_dots=len(parts) - 1)
         )
+        if connection.vendor == "postgresql":
+            return candidates.annotate(_nlevel=NLevel(field_name)).filter(
+                _nlevel=len(parts)
+            )
+        return candidates.annotate(
+            _dots=Length(field_name)
+            - Length(Replace(field_name, Value("."), Value(""))),
+        ).filter(_dots=len(parts) - 1)
 
 
 class NodeManager(models.Manager):

@@ -29,7 +29,7 @@ packages = ["src/clade"]
 # -----------------------------------------------------------------------------
 [project]
 name            = "django-clade"
-version         = "0.7.0"
+version         = "0.8.0rc1"
 description     = "A Django module for managing hierarchical data models through a node tree, with kinship relationship queries and optional database-native optimisations."
 readme          = "README.md"
 license         = { file = "LICENSE.txt" }
@@ -57,6 +57,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Typing :: Typed",
 ]
@@ -87,6 +88,19 @@ dev = [
     "pytest-django",
     "django~=5.2",
 ]
+
+# -----------------------------------------------------------------------------
+# uv — local project environment (.venv)
+# `uv sync` installs the project and its runtime dependencies only; the
+# toolchain runs through `uvx --with tox-uv tox`. The constraint keeps .venv
+# on the tested matrix (Django 5.2 LTS) while `dependencies` stays open
+# (django>=5.2); it applies to uv's resolution only, never to the published
+# metadata. To drop at v0.9.0, when the Django latest environments are
+# activated. uv.lock stays local (see .gitignore).
+# Refs: DD-009 (#9), #130
+# -----------------------------------------------------------------------------
+[tool.uv]
+constraint-dependencies = ["django~=5.2"]
 
 
 # -----------------------------------------------------------------------------
@@ -150,13 +164,17 @@ addopts                = [
     "--import-mode=importlib",
     "--no-migrations",    # tables created directly from models (fast)
                           # migration validation: tox -e migrations (staging MR)
-    "-m", "not integration",  # integration tests need a real engine — tox -e integration
-                          # (PostgreSQL) or the CI-only integration-mariadb-ci
+    "-m", "not integration and not benchmark",
+                          # integration tests need a real engine — tox -e integration
+                          # (PostgreSQL) or the CI-only integration-mariadb-ci;
+                          # benchmarks run only through tox -e benchmark (#111)
     "-v",
 ]
 markers = [
     "django_db: marks tests requiring database access (deselect with '-m not django_db')",
     "integration: marks tests requiring a real database engine — PostgreSQL (DD-011) or MariaDB (CI only, DD-019)",
+    "scale: N=1000 query-count cases (#110) — run once, in py312 and coverage; deselected in py310, py311, py313, py314",
+    "benchmark: timing suite (#111) — tox -e benchmark (PostgreSQL, local) and benchmark-mariadb-ci (CI) only; also registered by pytest-benchmark",
 ]
 
 
@@ -188,9 +206,10 @@ exclude_lines = [
 #
 # Environment naming follows ndict-tools convention (DD-009):
 #   Quality : basedpyright, flake8, black-check, isort-check, bandit
-#   Tests   : py310, py311, py312, py313  (deps from base.django.txt)
+#   Tests   : py310, py311, py312, py313, py314  (deps from base.django.txt)
 #   djlatest: py312-djlatest … py314-djlatest — activated at v0.9.0
-#   Extras  : coverage, integration (v0.3.0), pre-push
+#   Extras  : coverage, integration (v0.3.0), benchmark and growth (v0.8.0),
+#             pre-push
 #
 # Scripts shared with ndict-tools (no modification):
 #   .tox-config/scripts/test.sh       reads versions.txt
@@ -207,18 +226,19 @@ env_list  = [
     "black-check",
     "isort-check",
     "bandit",
-    # Tests — Django 5.2 LTS (v0.1.0 → v0.8.0)
+    # Tests — Django 5.2 LTS (py314 from v0.8.0, Django >= 5.2.8)
     "py310",
     "py311",
     "py312",
     "py313",
+    "py314",
     # Django 6.0+ — activated at v0.9.0
     # "py312-djlatest",
     # "py313-djlatest",
     # "py314-djlatest",
 ]
 
-# Base for all test environments (py310, py311, py312, py313)
+# Base for all test environments (py310, py311, py312, py313, py314)
 # Quality environments override commands and deps entirely.
 # Coverage flags are intentionally absent: coverage is generated
 # by tox -e coverage only, not duplicated across all Python versions.
@@ -287,24 +307,39 @@ commands            = [
 # =============================================================================
 # Test environments — Django 5.2 LTS
 # Deps inherited from env_run_base (base.django.txt).
-# Commands inherited from env_run_base.
+# Commands inherited from env_run_base in py312; py310, py311, py313 and
+# py314 override them to deselect the `scale` marker.
 # =============================================================================
+
+# The `scale` marker (N=1000 query-count cases, #110) runs in py312 only:
+# a query count does not depend on the Python version. A later `-m` given
+# on the command line replaces the one in [tool.pytest.ini_options] addopts,
+# so an environment that sets its own `-m` must also exclude `benchmark`.
 
 [tool.tox.env.py310]
 description = "pytest — Python 3.10 × Django 5.2 LTS"
 base_python = "python3.10"
+commands    = [["pytest", "-m", "not integration and not scale and not benchmark"]]
 
 [tool.tox.env.py311]
 description = "pytest — Python 3.11 × Django 5.2 LTS"
 base_python = "python3.11"
+commands    = [["pytest", "-m", "not integration and not scale and not benchmark"]]
 
 [tool.tox.env.py312]
-description = "pytest — Python 3.12 × Django 5.2 LTS"
+description = "pytest — Python 3.12 × Django 5.2 LTS (includes the scale cases)"
 base_python = "python3.12"
 
 [tool.tox.env.py313]
 description = "pytest — Python 3.13 × Django 5.2 LTS"
 base_python = "python3.13"
+commands    = [["pytest", "-m", "not integration and not scale and not benchmark"]]
+
+# Django 5.2 supports Python 3.14 from 5.2.8 on (CI job test:py314, #127).
+[tool.tox.env.py314]
+description = "pytest — Python 3.14 × Django 5.2 LTS"
+base_python = "python3.14"
+commands    = [["pytest", "-m", "not integration and not scale and not benchmark"]]
 
 # =============================================================================
 # Test environments — Django latest (activated at v0.9.0)
@@ -413,6 +448,78 @@ passenv             = ["CLADE_DB_NAME", "CLADE_DB_USER", "CLADE_DB_PASSWORD", "C
 allowlist_externals = ["bash"]
 commands            = [
     ["bash", "-c", "pytest -m integration -v || [ $? -eq 5 ]"],
+]
+
+# =============================================================================
+# Benchmarks (#111, DD-020) — timings, never gating
+#
+# benchmark               — local PostgreSQL (settings_integration_local.py),
+#                           the reference runs of a milestone
+# benchmark-mariadb-ci    — CI (job benchmark:mariadb), JSON kept as artifact
+#
+# JSON report: .benchmarks/<env>.json (gitignored), read by the growth-curve
+# script (#112). Extra pytest arguments go after `--`, e.g.
+#   tox -e benchmark -- -k "flat-100-"
+#   CLADE_BENCH_BUDGET=1 tox -e benchmark      # fewer rounds, quick run
+#
+# Refs: DD-020 (#107), DD-019 (#100), #111
+# =============================================================================
+
+[tool.tox.env.benchmark]
+description         = "Benchmarks — local PostgreSQL (credentials in settings_integration_local.py)"
+base_python         = "python3.12"
+deps                = [
+    "-r {toxinidir}/.tox-config/requirements/integration.txt",
+    "-r {toxinidir}/.tox-config/requirements/benchmark.txt",
+]
+setenv              = { DJANGO_SETTINGS_MODULE = "tests.settings_integration_local" }
+passenv             = ["CLADE_BENCH_BUDGET"]
+allowlist_externals = ["mkdir"]
+commands            = [
+    ["mkdir", "-p", "{toxinidir}/.benchmarks"],
+    ["pytest", "-m", "benchmark",
+     "--benchmark-json={toxinidir}/.benchmarks/{env_name}.json",
+     {replace = "posargs", extend = true}],
+]
+
+[tool.tox.env.benchmark-mariadb-ci]
+description         = "Benchmarks — MariaDB, CI ONLY (job benchmark:mariadb)"
+base_python         = "python3.12"
+deps                = [
+    "-r {toxinidir}/.tox-config/requirements/integration-mariadb.txt",
+    "-r {toxinidir}/.tox-config/requirements/benchmark.txt",
+]
+setenv              = { DJANGO_SETTINGS_MODULE = "tests.settings_integration_mariadb" }
+passenv             = ["CLADE_DB_NAME", "CLADE_DB_USER", "CLADE_DB_PASSWORD", "CLADE_DB_HOST", "CLADE_DB_PORT", "CLADE_BENCH_BUDGET"]
+allowlist_externals = ["mkdir"]
+commands            = [
+    ["mkdir", "-p", "{toxinidir}/.benchmarks"],
+    ["pytest", "-m", "benchmark",
+     "--benchmark-json={toxinidir}/.benchmarks/{env_name}.json",
+     {replace = "posargs", extend = true}],
+]
+
+# =============================================================================
+# Growth-curve analysis (#112, DD-020) — reads benchmark reports
+#
+# growth.py is standard library only and also runs as plain
+# `python .tox-config/scripts/growth.py`; this environment adds matplotlib
+# for --plots without installing it in the project's environments.
+#
+#   tox -e growth -- .benchmarks/benchmark.json
+#   tox -e growth -- --compare BASE.json FINAL.json --output T.md --plots DIR
+#
+# Refs: DD-020 (#107), #112
+# =============================================================================
+
+[tool.tox.env.growth]
+description  = "Growth-curve analysis of benchmark reports (figures need matplotlib)"
+base_python  = "python3.12"
+skip_install = true
+deps         = ["-r {toxinidir}/.tox-config/requirements/growth.txt"]
+commands     = [
+    ["python", "{toxinidir}/.tox-config/scripts/growth.py",
+     {replace = "posargs", extend = true}],
 ]
 
 # =============================================================================

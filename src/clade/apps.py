@@ -21,7 +21,7 @@
 #
 # dispatch_uid prevents duplicate connections if the app is reloaded.
 #
-# Refs: DD-005 (#5), DD-009 (#9), DD-013 (#40), #44
+# Refs: DD-005 (#5), DD-009 (#9), DD-013 (#40), DD-020 (#107), #44, #116
 # =============================================================================
 
 from django.apps import AppConfig
@@ -73,6 +73,8 @@ class CladeConfig(AppConfig):
             check_affinity_channel_uniqueness,
             check_affinity_field_types,
             check_affinity_shared_channel_consent,
+            check_path_fields,
+            check_path_ordering,
         )
         from clade.models import CladeNode
         from clade.signals import on_cladenode_delete, on_cladenode_save
@@ -104,9 +106,13 @@ class CladeConfig(AppConfig):
                 connect(sender)
 
         # 1. Future subclasses (dynamic models, test factories).
+        # weak=False: on_class_prepared is local to ready(); a weak reference
+        # would be collected as soon as ready() returns, leaving models
+        # declared afterwards without path maintenance (found with #116).
         class_prepared.connect(
             on_class_prepared,
             dispatch_uid="clade.class_prepared",
+            weak=False,
         )
 
         # 2. Concrete subclasses already loaded at startup.
@@ -124,3 +130,9 @@ class CladeConfig(AppConfig):
         register_check(check_affinity_channel_uniqueness)
         register_check(check_affinity_field_types)
         register_check(check_affinity_shared_channel_consent)
+
+        # 5. Path field and parent checks — clade.W001 (canonical
+        #    attributes), clade.E004 (renamed path field still ordered on
+        #    "path"), DD-020 (#116).
+        register_check(check_path_fields)
+        register_check(check_path_ordering)

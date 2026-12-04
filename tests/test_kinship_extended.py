@@ -14,12 +14,16 @@
 #     └── C
 #         └── F
 #
-# Refs: DD-002 (#2), DD-016 (#56), #58, #59, #60, #61
+# A forest of two families checks that kinship never crosses from one tree to
+# another: roots have no parent, so they share none (#115). These cases also
+# run on PostgreSQL and MariaDB.
+#
+# Refs: DD-002 (#2), DD-016 (#56), #58, #59, #60, #61, #115
 # =============================================================================
 
 import pytest
 
-from tests.models import SimpleNode
+from tests.models import AdoptNode, SimpleNode
 
 
 @pytest.mark.django_db
@@ -138,3 +142,107 @@ class TestCousins:
         qs_manager = set(SimpleNode.objects.cousins_of(kinship_tree["D"]))
         qs_instance = set(kinship_tree["D"].cousins())
         assert qs_manager == qs_instance
+
+
+# ---------------------------------------------------------------------------
+# A forest of families (#115)
+# ---------------------------------------------------------------------------
+#
+#     R1                R2
+#     ├── P1            └── P2
+#     │   ├── X             └── Z
+#     │   └── Y
+#     └── Q1
+#         └── W
+#
+# The single-root fixtures above check the descent within one family; they
+# cannot tell whether a relation leaks into another tree.
+
+
+def _names(qs):
+    return set(qs.values_list("name", flat=True))
+
+
+@pytest.fixture
+def forest(db):
+    nodes = {}
+
+    def make(name, parent=None):
+        nodes[name] = SimpleNode.objects.create(name=name, parent=parent)
+        return nodes[name]
+
+    r1, r2 = make("R1"), make("R2")
+    p1, q1, p2 = make("P1", r1), make("Q1", r1), make("P2", r2)
+    make("X", p1), make("Y", p1), make("W", q1), make("Z", p2)
+    return {name: SimpleNode.objects.get(pk=node.pk) for name, node in nodes.items()}
+
+
+@pytest.mark.django_db
+class TestKinshipForest:
+    def test_roots_are_not_siblings(self, forest):
+        """Two roots belong to two families: no kinship between them."""
+        assert _names(SimpleNode.objects.siblings_of(forest["R1"])) == set()
+        assert _names(SimpleNode.objects.siblings_of(forest["R2"])) == set()
+
+    def test_no_pibling_across_families(self, forest):
+        """P1's parent is a root: P1 has no pibling, not R2."""
+        assert _names(SimpleNode.objects.piblings_of(forest["P1"])) == set()
+
+    def test_no_nibling_across_families(self, forest):
+        """A root has no sibling, hence no nibling: not P2."""
+        assert _names(SimpleNode.objects.niblings_of(forest["R1"])) == set()
+
+    def test_kinship_within_a_family(self, forest):
+        assert _names(SimpleNode.objects.siblings_of(forest["X"])) == {"Y"}
+        assert _names(SimpleNode.objects.siblings_of(forest["P1"])) == {"Q1"}
+        assert _names(SimpleNode.objects.piblings_of(forest["X"])) == {"Q1"}
+        assert _names(SimpleNode.objects.niblings_of(forest["P1"])) == {"W"}
+        assert _names(SimpleNode.objects.siblings_of(forest["Z"])) == set()
+        assert _names(SimpleNode.objects.piblings_of(forest["Z"])) == set()
+
+    @pytest.mark.parametrize("name", ["X", "W", "P1", "Z"])
+    def test_piblings_same_with_cached_parent(self, forest, name):
+        """The cached parent gives the same answer as the subquery."""
+        cached = SimpleNode.objects.select_related("parent").get(pk=forest[name].pk)
+        assert _names(SimpleNode.objects.piblings_of(cached)) == _names(
+            SimpleNode.objects.piblings_of(forest[name])
+        )
+
+    @pytest.mark.parametrize("name", ["X", "W", "P1", "Z"])
+    def test_piblings_same_without_the_path(self, forest, name):
+        """Loaded without its path, a node gets its piblings through the
+        subquery: the same answer as from the path (#131)."""
+        deferred = SimpleNode.objects.defer("path").get(pk=forest[name].pk)
+        assert _names(SimpleNode.objects.piblings_of(deferred)) == _names(
+            SimpleNode.objects.piblings_of(forest[name])
+        )
+
+    def test_piblings_follow_a_parent_changed_in_memory(self, forest):
+        """X moved under P2 in memory, not saved: its path still names P1,
+        so the grandparent is read through P2 (R2), whose only child is P2:
+        no pibling. The stale path would have given R1's children (#131)."""
+        x = forest["X"]
+        x.parent_id = forest["P2"].pk
+        assert _names(SimpleNode.objects.piblings_of(x)) == set()
+
+    def test_deleted_cached_parent_is_not_used(self, db):
+        """a -> b -> c, a -> s. b is deleted under ADOPT through c's cached
+        parent: c, in memory, still points to b, whose primary key Django set
+        to None. piblings_of(c) must not read the deleted object; b's row is
+        gone, so c's stale parent has no parent and c no pibling. c's path,
+        stale as well ("a.b.c"), must not be read either (#131)."""
+        a = AdoptNode.objects.create(name="a")
+        b = AdoptNode.objects.create(name="b", parent=a)
+        AdoptNode.objects.create(name="s", parent=a)
+        c = AdoptNode.objects.create(name="c", parent=b)
+
+        c = AdoptNode.objects.select_related("parent").get(pk=c.pk)
+        c.parent.delete()
+
+        assert c.parent.pk is None and c.parent_id == b.pk
+        assert not AdoptNode.objects.piblings_of(c).exists()
+
+
+@pytest.mark.integration
+class TestKinshipForestOnEngine(TestKinshipForest):
+    """The same cases on PostgreSQL and MariaDB."""

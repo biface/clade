@@ -6,10 +6,12 @@
 # ──────────────────
 #   check       Quality analysis (flake8, black, isort, basedpyright, bandit)
 #               every push + MR
-#   test        pytest matrix (Django 5.2 × py310–313) + migrations
+#   test        pytest matrix (Django 5.2 × py310–314) + migrations
 #               every push + MR, after check
 #   integrate   PostgreSQL + ltree and MariaDB backend validation
 #               version tags + scheduled pipelines
+#               benchmark:mariadb (#111): informative, never gating;
+#               version tags + schedules with CLADE_BENCHMARK=1
 #   cover       Coverage report (py312) + Codecov upload
 #               main branch, MR→main, version tags
 #   build       Version consistency check + package build
@@ -24,7 +26,8 @@
 #
 # Django version matrix
 # ─────────────────────
-#   v0.1.0 → v0.8.0  Django 5.2 LTS only   Python 3.10–3.13
+#   v0.1.0 → v0.7.0  Django 5.2 LTS only   Python 3.10–3.13
+#   v0.8.0            Django 5.2 LTS only   Python 3.10–3.14  (3.14: Django ≥ 5.2.8)
 #   v0.9.0            Django 5.2 + 6.x      Python 3.12–3.14  (djlatest, see below)
 #   v1.0.0            Django 5.2 + 6.x      Python 3.12–3.14
 #
@@ -35,7 +38,26 @@
 #   PYPI_API_TOKEN       masked, protected     (inject on protected tags v* only)
 #   TEST_PYPI_API_TOKEN  masked, protected     (inject on protected tags v* only)
 #
+# Pipeline schedule variable (Build → Pipeline schedules)
+# ───────────────────────────────────────────────────────
+#   CLADE_BENCHMARK=1    runs benchmark:mariadb in that schedule's pipelines
+#
 # =============================================================================
+
+# ─── Workflow ─────────────────────────────────────────────────────────────────
+# One pipeline per change. Without this block, a push to a branch that has an
+# open merge request starts both a branch pipeline and a merge-request
+# pipeline, and every check and test job runs twice (#127). The branch
+# pipeline is dropped in that case only; tags, schedules, pushes without a
+# merge request and web/API pipelines are unchanged, and `-o ci.skip` still
+# skips everything.
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    - when: always
 
 stages:
   - check
@@ -152,6 +174,9 @@ check:docs:
 #
 # The push pipeline always uses SQLite (standard tests, see DD-011).
 # PostgreSQL integration is handled by the dedicated integrate:postgresql job.
+#
+# The N=1000 query-count cases (pytest marker `scale`, #110) run in
+# test:py312 and cover:py312 only: the other tox environments deselect them.
 
 .test_base:
   extends: .rules_on_push
@@ -194,6 +219,13 @@ test:py313:
   script:
     - tox -e py313
 
+# Django 5.2 LTS — Python 3.14 (supported from Django 5.2.8 on)
+test:py314:
+  extends: .test_base
+  image: python:3.14
+  script:
+    - tox -e py314
+
 # Migration validation — MR targeting staging branch only (DD-011)
 # Runs the full Django migration machinery (no --no-migrations).
 # Guarantees migrations are correct before reaching production.
@@ -215,7 +247,10 @@ test:migrations:
 # ── TODO v0.9.0: Django 6.x environments (djlatest) ─────────────────────────
 # Activate at v0.9.0 by uncommenting these jobs and their counterparts in
 # pyproject.toml ([tool.tox] env_list) and .tox-config/versions.txt.
-# Python 3.14 is experimental — allow_failure: true is intentional.
+# Python 3.14 runs on Django 5.2 since v0.8.0 (test:py314); whether
+# py314-djlatest keeps allow_failure is decided at v0.9.0. Each djlatest
+# environment must also decide whether it runs the `scale` marker (#110):
+# a query count can depend on the Django version.
 #
 # test:py312-djlatest:
 #   extends: .test_base
@@ -231,7 +266,7 @@ test:migrations:
 #
 # test:py314-djlatest:
 #   extends: .test_base
-#   image: python:3.14-rc
+#   image: python:3.14
 #   allow_failure: true
 #   script:
 #     - tox -e py314-djlatest
@@ -289,7 +324,8 @@ integrate:postgresql:
     - tox -e integration-ci
 
 # MariaDB backend validation — CI ONLY (DD-019).
-# Same trigger rules and same `needs` as integrate:postgresql. There is no
+# Same trigger rules and same `needs` as integrate:postgresql (the setup is
+# shared with benchmark:mariadb through .mariadb_base). There is no
 # local counterpart on purpose: no settings_*_local module, no local tox
 # environment. tests/test_integration.py, test_affinity_integration.py and
 # test_affinity_transitivity_integration.py run unmodified, except that the
@@ -308,12 +344,9 @@ integrate:postgresql:
 #
 # Refs: DD-003 (#3), DD-011 (#32), DD-019 (#100)
 
-integrate:mariadb:
+.mariadb_base:
   stage: integrate
   image: python:3.12
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule"'
-    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(rc\d+)?$/'
   needs:
     - check:basedpyright
     - check:flake8
@@ -337,15 +370,51 @@ integrate:mariadb:
       ready=0
       for i in $(seq 1 30); do
         if mariadb --protocol=tcp -h mariadb -u root -p"$CLADE_DB_PASSWORD" \
-             -e "SELECT VERSION() AS server, @@character_set_server AS charset, @@collation_server AS collation;"; then
+             -e "SELECT VERSION() AS server, @@character_set_server AS charset, @@collation_server AS collation, @@sql_mode AS sql_mode;"; then
           ready=1
           break
         fi
         sleep 2
       done
       [ "$ready" = 1 ]
+
+integrate:mariadb:
+  extends: .mariadb_base
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(rc\d+)?$/'
   script:
     - tox -e integration-mariadb-ci
+
+# Benchmark suite on MariaDB — informative, never gating (#111, DD-020).
+# Same service and setup as integrate:mariadb (.mariadb_base). Reference
+# timings are taken locally on PostgreSQL (tox -e benchmark); this job keeps
+# the MariaDB JSON report as an artifact, read by the growth-curve script
+# (#112).
+#
+# Never gating: allow_failure, and absent from the `needs` of build, so a
+# failure or a slow run never holds back a release.
+# Triggers: version tags, and only the scheduled pipelines whose schedule
+# sets CLADE_BENCHMARK=1 (pipeline schedule variable). A full run takes
+# tens of minutes, more on shared runners (hence the timeout); running it
+# on every schedule would spend the compute minutes of the namespace.
+#
+# Refs: DD-019 (#100), DD-020 (#107), #111
+
+benchmark:mariadb:
+  extends: .mariadb_base
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CLADE_BENCHMARK == "1"'
+    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(rc\d+)?$/'
+  allow_failure: true
+  timeout: 2h
+  script:
+    - tox -e benchmark-mariadb-ci
+  artifacts:
+    when: always
+    expire_in: 90 days
+    paths:
+      - .benchmarks/
 
 # ─── Stage: cover ─────────────────────────────────────────────────────────────
 # Coverage report generation and Codecov upload.
@@ -367,6 +436,7 @@ cover:py312:
     - test:py311
     - test:py312
     - test:py313
+    - test:py314
   script:
     - tox -e coverage
   after_script:
@@ -399,6 +469,7 @@ build:package:
     - test:py311
     - test:py312
     - test:py313
+    - test:py314
     - integrate:postgresql
     - integrate:mariadb
     - cover:py312

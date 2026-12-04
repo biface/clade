@@ -1,19 +1,24 @@
 # =============================================================================
 # clade/models.py — CladeNode abstract base class.
 #
-# Refs: DD-001 (#1), DD-012 (#39), DD-013 (#40), DD-015, DD-016 (#56)
+# Refs: DD-001 (#1), DD-012 (#39), DD-013 (#40), DD-015, DD-016 (#56),
+#       DD-020 (#107)
 #   #42  model structure
 #   #45  NodeManager wiring
 #   #46  instance convenience methods
 #   #60  extended kinship instance methods
+#   #116 field factories, transactional save
+#   #126 reparent cycle guard, clean()
 # =============================================================================
 
 from __future__ import annotations
 
-from django.db import models
+from django.core.exceptions import ValidationError
+from django.db import models, router, transaction
 
-from clade.fields import LtreeField
+from clade.fields import descent, lineage
 from clade.managers import NodeManager
+from clade.signals import guarded_save, parent_cycle_message
 
 
 class CladeNode(models.Model):
@@ -30,15 +35,32 @@ class CladeNode(models.Model):
 
     Fields
     ------
-    parent : ForeignKey (self, nullable)
+    parent : ForeignKey (self, nullable) — ``descent()``
         Direct ancestor.  ``None`` for root nodes.
-        ``on_delete`` defaults to ``CASCADE``; override with
-        ``clade.deletion.ADOPT`` to re-parent children on deletion.
-    path : LtreeField
+        ``on_delete`` defaults to ``CASCADE``; redeclare the field with
+        ``descent(on_delete=ADOPT)`` to re-parent children on deletion.
+    path : LtreeField — ``lineage()``
         Dot-separated integer PK chain (e.g. ``"1.2.4.6"``).
         Stored as ``ltree`` on PostgreSQL, ``VARCHAR`` elsewhere.
         Populated automatically by the post_save signal (clade.signals).
-        **Do not write directly.**
+        **Do not write directly.** Redeclare it with
+        ``lineage(max_length=...)`` for longer paths, or under another
+        name (with ``Meta.ordering`` on that name) to rename it.
+
+    Saving
+    ------
+    ``save()`` runs inside ``transaction.atomic(savepoint=False)`` so that
+    the path maintenance done by the post_save signal belongs to the same
+    transaction as the node's own ``INSERT`` or ``UPDATE``. A path refused
+    by the length guard (``clade.fields.PathLengthError``) rolls the save
+    back; inside a caller's transaction, it marks that transaction for
+    rollback, as any database error would.
+
+    A parent that is the node itself or one of its descendants is refused
+    before the transaction: ``save()`` raises ``ValueError`` and
+    ``clean()`` reports a ``ValidationError`` on ``parent``. Only
+    ``save()`` is guarded: ``QuerySet.update()``, ``bulk_update()`` and
+    raw SQL bypass it, as they bypass path maintenance.
 
     Manager
     -------
@@ -71,34 +93,59 @@ class CladeNode(models.Model):
     Ordering
     --------
     Default ordering by ``path`` produces consistent depth-first
-    traversal on SQLite and PostgreSQL backends.
+    traversal on every backend. A model that renames the path field
+    orders on the new name (``clade.E004``).
     """
 
     objects = NodeManager()
 
-    parent = models.ForeignKey(
-        "self",
-        null=True,
-        blank=True,
-        on_delete=models.CASCADE,
-        related_name="children",
-        verbose_name="parent",
-    )
-    path = LtreeField(
-        max_length=255,
-        blank=True,
-        editable=False,
-        db_index=True,
-        verbose_name="materialized path",
-        help_text=(
-            "Dot-separated ancestor PK chain (e.g. '1.2.4'). "
-            "Managed by the module — do not write directly."
-        ),
-    )
+    parent = descent()
+    path = lineage()
 
     class Meta:
         abstract = True
         ordering = ["path"]
+
+    def save(self, *args, **kwargs) -> None:
+        """Save the node and maintain its path in one transaction.
+
+        Django sends ``post_save`` after its own write, outside the
+        transaction of that write: without this wrapper, an error raised
+        by the path maintenance (such as ``PathLengthError``) would leave
+        the node saved with an empty or stale path. ``savepoint=False``
+        adds no query inside an existing transaction.
+
+        A parent that is the node itself or one of its descendants is
+        refused with ``ValueError`` before the transaction is entered:
+        nothing is written, and a caller's transaction is not marked for
+        rollback. The stored paths read for this check are the ones the
+        path maintenance uses, so the check costs no query.
+        """
+        using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
+        with guarded_save(self, using):
+            # django-stubs types atomic() as a context manager; without the
+            # stubs it is inferred from its dual decorator/context-manager body.
+            with transaction.atomic(  # type: ignore[reportGeneralTypeIssues]
+                using=using, savepoint=False
+            ):
+                super().save(*args, **kwargs)
+
+    save.alters_data = True  # type: ignore[attr-defined]
+
+    def clean(self) -> None:
+        """Refuse a parent that is the node itself or one of its descendants.
+
+        Reported as a ``ValidationError`` on ``parent`` (code
+        ``parent_cycle``), with the message ``save()`` raises as
+        ``ValueError``.
+        """
+        super().clean()
+        using = router.db_for_write(type(self), instance=self)
+        message = parent_cycle_message(self, using)
+        if message is not None:
+            raise ValidationError(
+                {"parent": ValidationError(message, code="parent_cycle")}
+            )
 
     # ── Instance convenience methods (#46) ────────────────────────────────────
 
