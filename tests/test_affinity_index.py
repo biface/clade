@@ -9,9 +9,13 @@
 #
 # The statements checked are the ones clade sends: they are captured with
 # connection.execute_wrapper while the closure runs, then each SELECT and
-# DELETE on the Affinity table is explained on the engine at hand. A change
-# to the closure's statements (#121) is checked the same way, without
-# touching these tests.
+# DELETE on the Affinity table is explained on the engine at hand.
+#
+# Since #121 the closure writes only the difference: a statement filtered on
+# the group goes through the (channel, value) index; unjustified derived rows
+# are deleted by primary key, which goes through the primary key. A group
+# whose derived rows are all unjustified is cleared with one DELETE on the
+# group, through the index.
 #
 # The table holds several channels and many values, so that a group is a
 # small part of it and an index has a reason to be chosen:
@@ -20,7 +24,7 @@
 #                the plan names the index with an index condition.
 #   MariaDB      EXPLAIN gives a ref or range access through the index.
 #
-# Refs: DD-005 (#5), DD-018 (#88), DD-020 (#107), #118
+# Refs: DD-005 (#5), DD-018 (#88), DD-020 (#107), #118, #121
 # =============================================================================
 
 import pytest
@@ -133,9 +137,22 @@ def _plan(sql, params) -> str:
         )
 
 
+def _by_key(sql) -> bool:
+    """A statement filtered on primary keys, not on a group (#121)."""
+    return "channel" not in sql.split("WHERE", 1)[-1]
+
+
 def _assert_indexed(sql, plan):
+    """The group's index, or the primary key for a statement by key."""
     table = Affinity._meta.db_table
-    assert INDEX in plan, f"{sql}\n{plan}"
+    by_key = _by_key(sql)
+    if connection.vendor == "sqlite":
+        expected = "INTEGER PRIMARY KEY" if by_key else INDEX
+    elif connection.vendor == "postgresql":
+        expected = f"{table}_pkey" if by_key else INDEX
+    else:
+        expected = "key=PRIMARY" if by_key else f"key={INDEX}"
+    assert expected in plan, f"{sql}\n{plan}"
     if connection.vendor == "sqlite":
         assert f"SCAN {table}" not in plan, f"{sql}\n{plan}"
     elif connection.vendor == "postgresql":
@@ -144,23 +161,71 @@ def _assert_indexed(sql, plan):
         assert "type=ref" in plan or "type=range" in plan, f"{sql}\n{plan}"
 
 
+def _derived(dept_id, alt_id, value):
+    """A derived "geo" row between a department and an alt department."""
+    ct = ContentType.objects.get_for_model
+    return Affinity.objects.create(
+        content_type_a=ct(AffinityDepartment),
+        object_id_a=dept_id,
+        content_type_b=ct(AffinityDepartmentAlt),
+        object_id_b=alt_id,
+        channel="geo",
+        value=value,
+        is_derived=True,
+    )
+
+
 @pytest.mark.django_db
 class TestClosureReadsItsGroupThroughTheIndex:
-    def _check(self, action):
+    def _check(self, action, stale=()):
+        """Run *action* on the populated table, plus the derived rows
+        *stale* (``(dept_id, alt_id, value)``); check every statement."""
         _populate()
+        for row in stale:
+            _derived(*row)
         log = StatementLog()
         with connection.execute_wrapper(log):
             action()
+        self.statements = log.statements
         verbs = {sql.lstrip().split(None, 1)[0].upper() for sql in log.statements}
         assert verbs, "the closure sent no statement on the Affinity table"
         for sql, params in log.statements.items():
             _assert_indexed(sql, _plan(sql, params))
         return verbs
 
+    def _deletes(self):
+        return [
+            sql for sql in self.statements if sql.lstrip().upper().startswith("DELETE")
+        ]
+
     def test_reclose_one_group(self):
-        """Wipe of the derived rows, then read of the group (#93)."""
+        """Read of the group, then its missing derived row (#93).
+
+        v0.7.0 also wiped the group's derived rows first; nothing in it is
+        unjustified, so no DELETE is sent since #121.
+        """
         verbs = self._check(lambda: _reclose_channel_values({"geo": {"v-7"}}))
+        assert verbs == {"SELECT"}
+
+    def test_reclose_deletes_unjustified_rows_by_key(self):
+        """One derived row justified, one stale: the stale one is deleted
+        by primary key, the justified one stays (#121)."""
+        verbs = self._check(
+            lambda: _reclose_channel_values({"geo": {"v-7"}}),
+            stale=[(7, 7, "v-7"), (7, 9999, "v-7")],
+        )
         assert verbs == {"SELECT", "DELETE"}
+        assert [_by_key(sql) for sql in self._deletes()] == [True]
+
+    def test_reclose_clears_a_group_with_no_justified_row(self):
+        """Every derived row stale: one DELETE on the group, through the
+        index, then the missing row (#121)."""
+        verbs = self._check(
+            lambda: _reclose_channel_values({"geo": {"v-7"}}),
+            stale=[(7, 9998, "v-7"), (7, 9999, "v-7")],
+        )
+        assert verbs == {"SELECT", "DELETE"}
+        assert [_by_key(sql) for sql in self._deletes()] == [False]
 
     def test_close_every_value_of_a_channel(self):
         """List of the channel's values, then one read per group (#92)."""

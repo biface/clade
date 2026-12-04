@@ -16,6 +16,9 @@
 #   Affinity resave, rule fields unchanged  rewrites the group
 #                                            -> 2 (snapshot) #119
 #   Affinity save, update_fields without rule field  -> 1  #119
+#   Affinity closure of a group  wipe + read + INSERTs
+#                                -> read + DELETEs of unjustified rows
+#                                   + INSERTs of missing ones      #121
 #
 # Constant-in-N proofs run the same operation at N=10 and N=1000 and expect
 # the same count. The N axis is chosen so that it measures what clade does,
@@ -48,8 +51,13 @@
 #
 # Affinity INSERT batches follow clade._batching.insert_batch_size() since
 # #128; MariaDB's max_allowed_packet is read once by the autouse fixture.
+# Since #121, the closure deletes unjustified derived rows by key, in
+# clade._batching.in_chunks() lists, or with one DELETE when none of the
+# group's derived rows survives; which derived rows a source sync already
+# deleted depends on the content type ids and primary keys (a derived row
+# is stored in sorted orientation), so that term is computed too.
 #
-# Refs: DD-020 (#107), #110, #113, #114, #115, #119, #128
+# Refs: DD-020 (#107), #110, #113, #114, #115, #119, #121, #128
 # =============================================================================
 
 import math
@@ -60,7 +68,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.db import connection
 from django.db.models.sql.constants import GET_ITERATOR_CHUNK_SIZE
 
-from clade._batching import insert_batch_size, max_allowed_packet
+from clade._batching import in_chunks, insert_batch_size, max_allowed_packet
 from clade.affinity import Affinity, _recompute_shared_closure
 from tests.models import (
     AdoptNode,
@@ -113,6 +121,23 @@ def cascade_fk_nulling(model, rows):
     if rows == 0 or not nullable or connection.features.can_defer_constraint_checks:
         return 0
     return math.ceil(rows / GET_ITERATOR_CHUNK_SIZE)
+
+
+def key_chunks(keys):
+    """Number of DELETE statements for *keys* primary keys (#121)."""
+    return len(list(in_chunks(range(keys))))
+
+
+def derived_rows_on_side_b(node):
+    """Derived rows naming *node* on side ``b`` (sorted orientation).
+
+    A source sync deletes the instance's rows from side ``a`` only, so
+    these are the derived rows the closure itself has to delete.
+    """
+    ct = ContentType.objects.get_for_model(type(node))
+    return Affinity.objects.filter(
+        content_type_b=ct, object_id_b=node.pk, is_derived=True
+    ).count()
 
 
 def reload(node):
@@ -517,16 +542,19 @@ class TestAffinitySharedWrites:
     @pytest.mark.parametrize("n", SIZES)
     def test_source_create(self, n, django_assert_num_queries):
         projects(n, cost_center="X")
-        with django_assert_num_queries(9 + affinity_insert_batches(n)):
+        with django_assert_num_queries(8 + affinity_insert_batches(n)):
             AffinityDepartment.objects.create(name="dept", region="X")
 
     @pytest.mark.parametrize("n", SIZES)
     def test_second_source_create_closes(self, n, django_assert_num_queries):
-        """The derived dept <-> alt row is written in its own batch."""
+        """The derived dept <-> alt row is written in its own batch.
+
+        No wipe of the group's derived rows before its read (#121).
+        """
         projects(n, cost_center="X")
         AffinityDepartment.objects.create(name="dept", region="X")
         with django_assert_num_queries(
-            8 + affinity_insert_batches(n) + affinity_insert_batches(1)
+            7 + affinity_insert_batches(n) + affinity_insert_batches(1)
         ):
             AffinityDepartmentAlt.objects.create(name="alt", zone="X")
 
@@ -564,9 +592,12 @@ class TestAffinitySharedWrites:
         """The "geo" value changes from X to a value no project holds.
 
         Snapshot, UPDATE, closure read before, DELETE, read of the new
-        partners (none), closure read after, then for the "X" group the
-        wipe of its derived rows and the read of the group; the new value
-        has no rows, so no group to close (#119).
+        partners (none), closure read after, then the read of the "X"
+        group; the new value has no rows, so no group to close (#119).
+        The derived dept <-> alt row is no longer justified: deleted by
+        the sync when dept is on side ``a``, otherwise by the closure in
+        one DELETE (no derived row of the group survives). v0.7.0 always
+        wiped the group first: 8 (#121).
         """
         projects(n, cost_center="X", lead="L")
         dept = reload(
@@ -574,7 +605,8 @@ class TestAffinitySharedWrites:
         )
         AffinityDepartmentAlt.objects.create(name="alt", zone="X")
         dept.region = "Y"
-        with django_assert_num_queries(8):
+        closure_delete = 1 if derived_rows_on_side_b(dept) else 0
+        with django_assert_num_queries(7 + closure_delete):
             dept.save()
 
     @pytest.mark.parametrize("n", SIZES)
@@ -582,7 +614,9 @@ class TestAffinitySharedWrites:
         projects(n, cost_center="X")
         dept = reload(AffinityDepartment.objects.create(name="dept", region="X"))
         AffinityDepartmentAlt.objects.create(name="alt", zone="X")
-        with django_assert_num_queries(6):
+        # The delete handler removes every row naming dept, derived ones
+        # included: the closure only reads the group (v0.7.0: 6, #121).
+        with django_assert_num_queries(5):
             dept.delete()
 
     @pytest.mark.parametrize("n", SIZES)
@@ -592,6 +626,53 @@ class TestAffinitySharedWrites:
         AffinityDepartmentAlt.objects.create(name="alt", zone="X")
         with django_assert_num_queries(2):
             _recompute_shared_closure("geo")
+
+
+@pytest.mark.django_db
+class TestAffinityClosedComponent:
+    """One project (the pivot of "geo") and N departments sharing its value.
+
+    The component holds N(N-1)/2 derived rows, so these paths are pinned at
+    N=10 only (#121): only the derived rows that change are written.
+    """
+
+    N = 10
+
+    @pytest.fixture
+    def component(self, db):
+        project = AffinityProject.objects.create(title="p", cost_center="X")
+        for i in range(self.N):
+            AffinityDepartment.objects.create(name=f"d-{i}", region="X")
+        return project
+
+    def test_member_joining(self, component, django_assert_num_queries):
+        """INSERT, path, closure read before, two syncs (DELETE, partners,
+        direct row; DELETE for "management"), closure read after, read of
+        the group, then only the N new derived rows. v0.7.0 wiped and
+        rewrote the N(N-1)/2 rows of the group."""
+        with django_assert_num_queries(
+            8 + affinity_insert_batches(1) + affinity_insert_batches(self.N)
+        ):
+            AffinityDepartment.objects.create(name="new", region="X")
+
+    def test_member_leaving(self, component, django_assert_num_queries):
+        """Snapshot, UPDATE, closure read before, DELETE, read of the new
+        partners (none), closure read after, read of the group, then the
+        member's derived rows the sync left, deleted by key; the others
+        stay."""
+        member = reload(AffinityDepartment.objects.get(name=f"d-{self.N - 1}"))
+        member.region = "Y"
+        with django_assert_num_queries(7 + key_chunks(derived_rows_on_side_b(member))):
+            member.save()
+
+    def test_pivot_leaving(self, component, django_assert_num_queries):
+        """Snapshot, UPDATE, closure read before, the project's two target
+        syncs (DELETE, read of the new partners each), closure read after,
+        read of the group, then one DELETE: no derived row survives."""
+        project = reload(component)
+        project.cost_center = "Y"
+        with django_assert_num_queries(10):
+            project.save()
 
 
 @pytest.mark.django_db
