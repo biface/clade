@@ -13,6 +13,11 @@
 # AffinityRelay
 #              Self-referencing rule across two fields (out_ref -> in_ref):
 #              directed, p->q and q->p are distinct facts (#109).
+# AffinityValueSample
+#              One field per type allowed by clade.E002, no rule (#129).
+# AffinityValuePivot / AffinityValueMember / AffinityValueMemberAlt
+#              shared=True rules on typed fields: equal values in
+#              different in-memory forms must share one group (#129).
 # BenchNode, BenchSource / BenchTarget, BenchMember / BenchMemberAlt /
 # BenchPartner
 #              Benchmark suite only (#111, tests/benchmarks/). Kept apart
@@ -20,7 +25,7 @@
 #              of v0.8.0 measure identical models.
 #
 # Refs: DD-005 (#5), DD-012 (#39), DD-014 (#41), DD-020 (#107), #47, #49,
-#       #109, #111
+#       #109, #111, #129
 # =============================================================================
 
 from django.db import models
@@ -323,6 +328,102 @@ class AffinityRelay(CladeNode):
 
     def __str__(self) -> str:
         return self.name
+
+
+class AffinityValueSample(models.Model):
+    """One nullable field per type ``clade.E002`` allows (#129).
+
+    Not a node and named by no rule: it only lets the tests write a value
+    in some in-memory form and read back what the database returns, for
+    every allowed type, without a rule per type.
+    """
+
+    text_char = models.CharField(max_length=64, null=True)
+    text_long = models.TextField(null=True)
+    text_slug = models.SlugField(null=True)
+    text_email = models.EmailField(null=True)
+    text_url = models.URLField(null=True)
+    ip = models.GenericIPAddressField(null=True)
+    uid = models.UUIDField(null=True)
+    count = models.IntegerField(null=True)
+    count_small = models.SmallIntegerField(null=True)
+    count_big = models.BigIntegerField(null=True)
+    count_positive = models.PositiveIntegerField(null=True)
+    count_positive_small = models.PositiveSmallIntegerField(null=True)
+    count_positive_big = models.PositiveBigIntegerField(null=True)
+    flag = models.BooleanField(null=True)
+    day = models.DateField(null=True)
+    moment = models.DateTimeField(null=True)
+    clock = models.TimeField(null=True)
+    span = models.DurationField(null=True)
+    amount = models.DecimalField(max_digits=5, decimal_places=2, null=True)
+
+    class Meta:
+        app_label = "tests"
+
+
+# Fields of the typed closure fixture below: the types whose in-memory forms
+# can differ from what the database returns (#129).
+_VALUE_FIELDS = ("amount", "flag", "moment", "day", "count")
+
+
+def _value_rules() -> list[AffinityRule]:
+    return [
+        AffinityRule(
+            name,
+            to="tests.AffinityValuePivot",
+            target_field=name,
+            channel=f"value_{name}",
+            shared=True,
+        )
+        for name in _VALUE_FIELDS
+    ]
+
+
+class AffinityValuePivot(CladeNode):
+    """Consented pivot of the ``value_*`` channels (#129).
+
+    Named by ``AffinityValueMember`` and ``AffinityValueMemberAlt``, both
+    ``shared=True``: two members matching one pivot are chained by a
+    derived row, as long as their rows carry the same ``value`` text.
+    """
+
+    amount = models.DecimalField(max_digits=5, decimal_places=2, null=True)
+    flag = models.BooleanField(null=True)
+    moment = models.DateTimeField(null=True)
+    day = models.DateField(null=True)
+    count = models.IntegerField(null=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+
+
+class AffinityValueMember(CladeNode):
+    """First source of the ``value_*`` channels (#129)."""
+
+    amount = models.DecimalField(max_digits=5, decimal_places=2, null=True)
+    flag = models.BooleanField(null=True)
+    moment = models.DateTimeField(null=True)
+    day = models.DateField(null=True)
+    count = models.IntegerField(null=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+        affinity_rules = _value_rules()
+
+
+class AffinityValueMemberAlt(CladeNode):
+    """Second source of the ``value_*`` channels (#129)."""
+
+    amount = models.DecimalField(max_digits=5, decimal_places=2, null=True)
+    flag = models.BooleanField(null=True)
+    moment = models.DateTimeField(null=True)
+    day = models.DateField(null=True)
+    count = models.IntegerField(null=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+        affinity_rules = _value_rules()
 
 
 # =============================================================================
