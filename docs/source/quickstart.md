@@ -88,4 +88,7 @@ Category.objects.descendants_of(root)
   descendants, siblings, piblings, niblings, and cousins.
 - {doc}`concepts/affinity` — Affinity, the non-hierarchical counterpart to
   the tree: nodes that share attribute values without any parent/child link.
+- {doc}`concepts/performance` — what operations cost as the data grows,
+  the optional GiST index on PostgreSQL, and the rebuild tools for data
+  written outside `save()` (`bulk_create()`, `update()`, `loaddata`).
 - {doc}`reference/api` — full API reference, generated from source.

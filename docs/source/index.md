@@ -12,6 +12,7 @@ quickstart
 concepts/tree
 concepts/kinship
 concepts/affinity
+concepts/performance
 reference/api
 ```
 

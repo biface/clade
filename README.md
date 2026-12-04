@@ -12,14 +12,15 @@
 
 ## Status
 
-**Pre-alpha** — `v0.7.0` published. API not yet stable.
+**Beta** — `v0.8.0` published. API not yet stable.
 
 | Version | Status | Content                                                                                            |
 |---|---|----------------------------------------------------------------------------------------------------|
 | `v0.4.0` | ✅ Published | Extended kinship (pibling, nibling, cousin — symmetric degree)                                     |
 | `v0.5.0` | ✅ Published | Affinity model & storage decision ([DD-005](https://gitlab.com/open-works/clade/-/work_items/5))   |
 | `v0.6.0` | ✅ Published | Affinity transitivity & consistency ([DD-018](https://gitlab.com/open-works/clade/-/work_items/88)) |
-| `v0.7.0` | ✅ Current | MariaDB backend verified in CI ([DD-019](https://gitlab.com/open-works/clade/-/work_items/100))    |
+| `v0.7.0` | ✅ Published | MariaDB backend verified in CI ([DD-019](https://gitlab.com/open-works/clade/-/work_items/100))    |
+| `v0.8.0` | ✅ Current | Performance & scale ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))                 |
 
 See the [milestones](https://gitlab.com/open-works/clade/-/milestones) and
 [open issues](https://gitlab.com/open-works/clade/-/issues) on GitLab for the
@@ -93,14 +94,11 @@ Category.objects.descendants_of(root)
 
 # Deletion strategies
 from clade.deletion import ADOPT
+from clade.fields import descent
 
 class Department(CladeNode):
     name = models.CharField(max_length=255)
-    parent = models.ForeignKey(
-        "self", null=True, blank=True,
-        on_delete=ADOPT,          # re-parents children on delete
-        related_name="children",
-    )
+    parent = descent(on_delete=ADOPT)   # re-parents children on delete
 
 # Extended kinship (v0.4.0) — pibling, nibling, cousin
 grandparent = Category.objects.create(name="Grandparent")
@@ -224,6 +222,50 @@ data changes — deleting or changing the bridging instance recomputes them.
 See [issue #5](https://gitlab.com/open-works/clade/-/issues/5) (DD-005) and
 [issue #88](https://gitlab.com/open-works/clade/-/issues/88) (DD-018) for
 the full design rationale.
+
+---
+
+## Performance and maintenance (v0.8.0)
+
+**Path length and depth.** The path field holds 255 characters by default.
+How deep a tree can go depends on that length and on the width of the
+primary keys: `(length + 1) // (digits + 1)` levels, about 42 levels with
+5-digit keys. clade refuses a path that does not fit (`PathLengthError`)
+instead of leaving it to the engine. A model that needs more depth
+redeclares its path field with the `lineage()` factory; `descent()` does
+the same for `parent`:
+
+```python
+from clade.fields import descent, lineage
+from clade.deletion import ADOPT
+
+
+class Department(CladeNode):
+    name = models.CharField(max_length=255)
+    path = lineage(max_length=1024)
+    parent = descent(on_delete=ADOPT)
+```
+
+**Writes that bypass `save()`.** `bulk_create()`, `QuerySet.update()`, raw
+SQL and `loaddata` leave paths and Affinity rows as they are. Check and
+repair them with the rebuild tools:
+
+```bash
+python manage.py clade_rebuild --check    # report only; exit status 1 on drift
+python manage.py clade_rebuild            # recompute paths and Affinity rows
+```
+
+The same tools are available as `clade.rebuild_paths()` and
+`clade.rebuild_affinities()`.
+
+**PostgreSQL.** Ancestor and cousin queries need a GiST index on the path
+to stay constant on a large table. It is opt-in: add the
+`clade.fields.AddPathGistIndex` operation to one of your migrations.
+
+The performance guide
+([`docs/source/concepts/performance.md`](docs/source/concepts/performance.md))
+gives the measured growth of every operation, when to add the GiST index,
+the cost of Affinity groups, and the upgrade notes for 0.8.0.
 
 ---
 

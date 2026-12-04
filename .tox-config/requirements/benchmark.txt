@@ -1,0 +1,8 @@
+# Benchmark suite (#111, DD-020) — added to a database environment's own
+# requirements by tox -e benchmark (integration.txt, PostgreSQL) and
+# tox -e benchmark-mariadb-ci (integration-mariadb.txt, MariaDB).
+# Never installed in the test, coverage or pre-push environments: they
+# deselect the `benchmark` marker.
+#
+# Refs: DD-009 (#9), DD-020 (#107), #111
+pytest-benchmark

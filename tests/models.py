@@ -7,8 +7,25 @@
 #              Minimal AffinityRule pair (DD-005) — "geo" channel on
 #              region/cost_center, "management" channel on manager/lead.
 #              Mirrors the DD-005 §Declaration example almost verbatim.
+# AffinityTranslation
+#              Self-referencing rule on one field (order_id -> order_id):
+#              symmetric, one row per unordered pair (#109).
+# AffinityRelay
+#              Self-referencing rule across two fields (out_ref -> in_ref):
+#              directed, p->q and q->p are distinct facts (#109).
+# AffinityValueSample
+#              One field per type allowed by clade.E002, no rule (#129).
+# AffinityValuePivot / AffinityValueMember / AffinityValueMemberAlt
+#              shared=True rules on typed fields: equal values in
+#              different in-memory forms must share one group (#129).
+# BenchNode, BenchSource / BenchTarget, BenchMember / BenchMemberAlt /
+# BenchPartner
+#              Benchmark suite only (#111, tests/benchmarks/). Kept apart
+#              from the models above so that the baseline and final runs
+#              of v0.8.0 measure identical models.
 #
-# Refs: DD-005 (#5), DD-012 (#39), DD-014 (#41), #47, #49
+# Refs: DD-005 (#5), DD-012 (#39), DD-014 (#41), DD-020 (#107), #47, #49,
+#       #109, #111, #129
 # =============================================================================
 
 from django.db import models
@@ -251,3 +268,277 @@ class AffinityChainD(CladeNode):
 
     def __str__(self) -> str:
         return f"ChainD({self.pk})"
+
+
+class AffinityTranslation(CladeNode):
+    """Self-referencing rule on a single field — symmetric (#109).
+
+    Instances sharing an ``order_id`` are translations of one another,
+    the case that revealed #109 (a source model targeting itself, with
+    ``local_field == target_field``). The relation is symmetric: ``p``
+    matches ``q`` exactly when ``q`` matches ``p``, so each unordered
+    pair must be stored once, whichever instance is saved first and
+    whichever save path (source or target branch) writes it.
+
+    A single rule, ``shared=False``: never a pivot under ``clade.E003``
+    or for closure, so no derived row is ever produced.
+    """
+
+    title = models.CharField(max_length=64)
+    order_id = models.CharField(max_length=64, null=True, blank=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+        affinity_rules = [
+            AffinityRule(
+                "order_id",
+                to="tests.AffinityTranslation",
+                target_field="order_id",
+                channel="translation",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return self.title
+
+
+class AffinityRelay(CladeNode):
+    """Self-referencing rule across two fields — directed (#109).
+
+    A row ``p -> q`` records ``p.out_ref == q.in_ref``; a row ``q -> p``
+    records ``q.out_ref == p.in_ref``. Both may hold at once, with
+    different values: they are two facts, not a mirrored duplicate, and
+    must both be kept. Guards the #109 fix against collapsing them.
+    """
+
+    name = models.CharField(max_length=64)
+    out_ref = models.CharField(max_length=64, null=True, blank=True)
+    in_ref = models.CharField(max_length=64, null=True, blank=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+        affinity_rules = [
+            AffinityRule(
+                "out_ref",
+                to="tests.AffinityRelay",
+                target_field="in_ref",
+                channel="relay",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class AffinityValueSample(models.Model):
+    """One nullable field per type ``clade.E002`` allows (#129).
+
+    Not a node and named by no rule: it only lets the tests write a value
+    in some in-memory form and read back what the database returns, for
+    every allowed type, without a rule per type.
+    """
+
+    text_char = models.CharField(max_length=64, null=True)
+    text_long = models.TextField(null=True)
+    text_slug = models.SlugField(null=True)
+    text_email = models.EmailField(null=True)
+    text_url = models.URLField(null=True)
+    ip = models.GenericIPAddressField(null=True)
+    uid = models.UUIDField(null=True)
+    count = models.IntegerField(null=True)
+    count_small = models.SmallIntegerField(null=True)
+    count_big = models.BigIntegerField(null=True)
+    count_positive = models.PositiveIntegerField(null=True)
+    count_positive_small = models.PositiveSmallIntegerField(null=True)
+    count_positive_big = models.PositiveBigIntegerField(null=True)
+    flag = models.BooleanField(null=True)
+    day = models.DateField(null=True)
+    moment = models.DateTimeField(null=True)
+    clock = models.TimeField(null=True)
+    span = models.DurationField(null=True)
+    amount = models.DecimalField(max_digits=5, decimal_places=2, null=True)
+
+    class Meta:
+        app_label = "tests"
+
+
+# Fields of the typed closure fixture below: the types whose in-memory forms
+# can differ from what the database returns (#129).
+_VALUE_FIELDS = ("amount", "flag", "moment", "day", "count")
+
+
+def _value_rules() -> list[AffinityRule]:
+    return [
+        AffinityRule(
+            name,
+            to="tests.AffinityValuePivot",
+            target_field=name,
+            channel=f"value_{name}",
+            shared=True,
+        )
+        for name in _VALUE_FIELDS
+    ]
+
+
+class AffinityValuePivot(CladeNode):
+    """Consented pivot of the ``value_*`` channels (#129).
+
+    Named by ``AffinityValueMember`` and ``AffinityValueMemberAlt``, both
+    ``shared=True``: two members matching one pivot are chained by a
+    derived row, as long as their rows carry the same ``value`` text.
+    """
+
+    amount = models.DecimalField(max_digits=5, decimal_places=2, null=True)
+    flag = models.BooleanField(null=True)
+    moment = models.DateTimeField(null=True)
+    day = models.DateField(null=True)
+    count = models.IntegerField(null=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+
+
+class AffinityValueMember(CladeNode):
+    """First source of the ``value_*`` channels (#129)."""
+
+    amount = models.DecimalField(max_digits=5, decimal_places=2, null=True)
+    flag = models.BooleanField(null=True)
+    moment = models.DateTimeField(null=True)
+    day = models.DateField(null=True)
+    count = models.IntegerField(null=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+        affinity_rules = _value_rules()
+
+
+class AffinityValueMemberAlt(CladeNode):
+    """Second source of the ``value_*`` channels (#129)."""
+
+    amount = models.DecimalField(max_digits=5, decimal_places=2, null=True)
+    flag = models.BooleanField(null=True)
+    moment = models.DateTimeField(null=True)
+    day = models.DateField(null=True)
+    count = models.IntegerField(null=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+        affinity_rules = _value_rules()
+
+
+# =============================================================================
+# Benchmark models (#111, DD-020).
+#
+# Used only by tests/benchmarks/ (marker `benchmark`). Each benchmark module
+# owns its tables for the duration of the module and empties them when it
+# ends, so that a measured table holds exactly the tree or group under
+# measurement: a full scan then costs what it costs at that size.
+#
+# Do not change these models between the baseline and the final benchmark
+# runs of a milestone — the two runs would no longer be comparable.
+# =============================================================================
+
+
+class BenchNode(CladeNode):
+    """Tree shapes of the benchmark suite (chain, flat, balanced).
+
+    ``ADOPT`` deletion, so that the same tables serve the ``ADOPT``
+    delete measurement and every other tree operation. The path field
+    is clade's default (``max_length=255``): the chain shape measures the
+    depth a default model can actually reach on each engine.
+    """
+
+    parent = models.ForeignKey(  # type: ignore[assignment]
+        "self",
+        null=True,
+        blank=True,
+        on_delete=ADOPT,
+        related_name="children",
+    )
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+
+
+class BenchTarget(CladeNode):
+    """Passive target of the direct (``shared=False``) benchmark group."""
+
+    tag = models.CharField(max_length=64, null=True, blank=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+
+
+class BenchSource(CladeNode):
+    """Source of the direct benchmark group: one DD-005 rule, no closure.
+
+    Touches no ``shared=True`` channel, so its saves never take the
+    closure snapshot path: the direct group measures DD-005 resync only.
+    """
+
+    tag = models.CharField(max_length=64, null=True, blank=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+        affinity_rules = [
+            AffinityRule(
+                "tag",
+                to="tests.BenchTarget",
+                target_field="tag",
+                channel="bench_direct",
+            ),
+        ]
+
+
+class BenchPartner(CladeNode):
+    """Pivot of the benchmark closure component (DD-018).
+
+    Named by two ``shared=True`` rules (``BenchMember`` and
+    ``BenchMemberAlt``) under ``bench_shared``: a consented junction, so
+    members matching one partner are closed into a clique through it.
+    """
+
+    zone = models.CharField(max_length=64, null=True, blank=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+
+
+class BenchMember(CladeNode):
+    """Members of the benchmark closure component."""
+
+    zone = models.CharField(max_length=64, null=True, blank=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+        affinity_rules = [
+            AffinityRule(
+                "zone",
+                to="tests.BenchPartner",
+                target_field="zone",
+                channel="bench_shared",
+                shared=True,
+            ),
+        ]
+
+
+class BenchMemberAlt(CladeNode):
+    """Second ``shared=True`` rule on ``BenchPartner``.
+
+    Exists only to make ``BenchPartner`` a genuine junction under
+    ``clade.E003`` and the closure; the benchmarks create no instance.
+    """
+
+    zone = models.CharField(max_length=64, null=True, blank=True)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+        affinity_rules = [
+            AffinityRule(
+                "zone",
+                to="tests.BenchPartner",
+                target_field="zone",
+                channel="bench_shared",
+                shared=True,
+            ),
+        ]

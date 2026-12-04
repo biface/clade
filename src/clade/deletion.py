@@ -7,21 +7,136 @@
 #             because it is a proper on_delete callable, not a delete()
 #             override.
 #
+#             A batch may hold nodes with different parents, or a node
+#             and one of its descendants: each child goes to its own
+#             nearest surviving ancestor, or becomes a root (#108).
+#
+#             The paths are rewritten from a plan built during collection
+#             and run once, by the first post_delete of the deletion (#114):
+#             one UPDATE per deleted node with surviving descendants,
+#             deepest first, its stored path replaced by its parent's
+#             (ReplacePathPrefix). The cost does not depend on the size of
+#             the subtrees below.
+#
 # Usage::
 #
 #     from clade.deletion import ADOPT
+#     from clade.fields import descent
 #
 #     class Department(CladeNode):
-#         parent = models.ForeignKey(
-#             'self',
-#             null=True,
-#             blank=True,
-#             on_delete=ADOPT,
-#             related_name='children',
-#         )
+#         parent = descent(on_delete=ADOPT)
 #
-# Refs: DD-014 (#41), #43
+# Refs: DD-014 (#41), DD-020 (#107), #43, #108, #114, #116, #128
 # =============================================================================
+
+from __future__ import annotations
+
+from weakref import WeakKeyDictionary, ref
+
+from django.db.models import F
+
+from clade._batching import in_chunks
+from clade.fields import ReplacePathPrefix, get_path_field
+
+# Instance attribute through which each deleted node carries the rewrite plan
+# of its deletion: post_delete receives the instances, not the Collector.
+_PLAN = "_clade_adopt_plan"
+
+
+class _RewritePlan:
+    """Path prefixes to rewrite once a deletion's rows are gone (#114).
+
+    Holds, for each deleted node with surviving descendants, its stored
+    path and its parent's: the node's path without its last label, empty
+    for a root. Run once, inside the ``Collector``'s transaction, after
+    Django has deleted the rows and updated the adopted children's foreign
+    key.
+
+    The plan holds a weak reference to its ``Collector``, alive while that
+    ``Collector`` deletes. A deletion that fails after ``ADOPT`` (an error
+    in collection or in Django's transaction, rolled back) leaves the plan
+    on its instances; once its ``Collector`` is gone, the plan never runs,
+    even if one of them is reused in a later deletion.
+    """
+
+    def __init__(self, collector, model) -> None:
+        self.collector = ref(collector)
+        self.model = model
+        self.using = collector.using
+        self.prefixes: dict = {}
+        # target -> parents whose children went to Django as a QuerySet,
+        # or None once they no longer fit one IN list.
+        self.adopted_by: dict = {}
+        self.done = False
+
+    def record(self, pk, path: str) -> None:
+        """Rewrite the descendants of the deleted node *pk*, stored at *path*."""
+        self.prefixes[pk] = (path, path.rpartition(".")[0])
+
+    def children_for(self, field, target, parents: list, children: list):
+        """What Django's field update gets to send *children* to *target*.
+
+        Django merges every ``QuerySet`` for one target into a single
+        ``UPDATE`` with ``OR``, and sends a list of instances in chunks of
+        ``GET_ITERATOR_CHUNK_SIZE`` keys. So: a ``QuerySet`` selecting the
+        children by parent while all the parents sent to *target* in this
+        deletion fit one ``IN`` list (``in_chunks()``, #128); the list of
+        children past that, where Django's own chunks keep each statement
+        within the backend's limits.
+        """
+        sent = self.adopted_by.get(target, [])
+        if sent is not None:
+            merged = sent + parents
+            if len(list(in_chunks(merged, self.using))) <= 1:
+                self.adopted_by[target] = merged
+                return self.model._default_manager.using(self.using).filter(
+                    **{f"{field.attname}__in": parents}
+                )
+            self.adopted_by[target] = None
+        return children
+
+    def run(self) -> None:
+        """One ``UPDATE`` per recorded node, deepest first; then never again.
+
+        Removing a deeper label leaves the shallower prefixes as stored, so
+        every rewrite still finds its subtree under the stored path.
+        """
+        if self.done or self.collector() is None:
+            return
+        self.done = True
+        name: str = get_path_field(self.model).name  # type: ignore[assignment]
+        manager = self.model._default_manager.db_manager(self.using)
+        for old, new in sorted(
+            self.prefixes.values(), key=lambda p: (-p[0].count("."), p[0])
+        ):
+            manager.filter(**{f"{name}__descends_from": old}).update(
+                **{name: ReplacePathPrefix(F(name), old, new)}
+            )
+
+
+# One plan per deletion and per model: a Collector may delete nodes of
+# several CladeNode models. Extended by every ADOPT call of the deletion.
+_plans: WeakKeyDictionary = WeakKeyDictionary()
+
+
+def _plan_for(collector, model) -> _RewritePlan:
+    by_model = _plans.setdefault(collector, {})
+    if model not in by_model:
+        by_model[model] = _RewritePlan(collector, model)
+    return by_model[model]
+
+
+def run_adopt_plan(instance) -> None:
+    """Run the rewrite plan *instance* carries, if any (``post_delete``).
+
+    The first deleted node of the deletion runs it; the others find it
+    done. Without a plan (Django called ``ADOPT`` for no batch, as no
+    deleted node had children) nothing is rewritten, nor with the plan of
+    an earlier deletion that failed.
+    """
+    plan = instance.__dict__.pop(_PLAN, None)
+    if plan is not None:
+        plan.run()
 
 
 class _AdoptCallable:
@@ -35,15 +150,80 @@ class _AdoptCallable:
     this class directly.
     """
 
-    def __call__(self, collector, field, sub_objs, using) -> None:  # noqa: D102
+    def __call__(self, collector, field, sub_objs, using) -> None:
+        """Send each child in ``sub_objs`` to its nearest surviving ancestor.
+
+        Django's ``Collector`` gathers the children of a whole deleted
+        batch with one ``parent__in`` query and calls ``on_delete`` once
+        for that batch, so ``sub_objs`` may mix children of different
+        parents. Children are grouped by parent; each group's target is
+        found by walking up from its parent while that ancestor is itself
+        being deleted (present in ``collector.data``). Stopping at the
+        grandparent instead would leave a foreign key to a deleted row
+        when a node and its descendant are deleted together.
+
+        The parents and paths of the deleted nodes are read from the
+        database, never from the in-memory instances, which may be stale:
+        one query per chunk of keys, chunks sized by the backend (#128), so
+        that a large deleted batch never exceeds its variable or packet
+        limit.
+
+        The deleted nodes crossed by the walk from a surviving child are
+        the ones with surviving descendants: each is recorded in the
+        deletion's rewrite plan (#114), which every deleted node then
+        carries to ``post_delete``.
+
+        The children are handed to Django's field update per target, as a
+        ``QuerySet`` while their parents fit one ``IN`` list, so that one
+        ``UPDATE`` moves them whatever their number (#114).
+        """
         if not sub_objs:
             return
 
-        parent_pk = getattr(sub_objs[0], field.attname)
-        parent_obj = field.related_model._default_manager.using(using).get(pk=parent_pk)
-        grandparent_pk = getattr(parent_obj, field.attname)
+        model = field.related_model
+        doomed_objs = [
+            obj
+            for collected_model, objs in collector.data.items()
+            if issubclass(collected_model, model)
+            for obj in objs
+        ]
+        doomed = {obj.pk for obj in doomed_objs}
+        path_name = get_path_field(model).name
+        parent_of: dict = {}
+        path_of: dict = {}
+        for chunk in in_chunks(list(doomed), using):
+            for pk, parent_pk, path in (
+                model._default_manager.using(using)
+                .filter(pk__in=chunk)
+                .values_list("pk", field.attname, path_name)
+            ):
+                parent_of[pk] = parent_pk
+                path_of[pk] = path
 
-        collector.add_field_update(field, grandparent_pk, sub_objs)
+        plan = _plan_for(collector, model)
+        groups: dict = {}
+        for obj in sub_objs:
+            groups.setdefault(getattr(obj, field.attname), []).append(obj)
+
+        by_target: dict = {}
+        for parent_pk, children in groups.items():
+            survives = any(child.pk not in doomed for child in children)
+            target = parent_pk
+            while target in doomed:
+                if survives and path_of.get(target):
+                    plan.record(target, path_of[target])
+                target = parent_of.get(target)
+            parents, adopted = by_target.setdefault(target, ([], []))
+            parents.append(parent_pk)
+            adopted.extend(children)
+
+        for target, (parents, adopted) in by_target.items():
+            collector.add_field_update(
+                field, target, plan.children_for(field, target, parents, adopted)
+            )
+
+        for obj in doomed_objs:
+            obj.__dict__[_PLAN] = plan
 
     def deconstruct(self):
         """Return the dotted import path for Django migration serialisation."""

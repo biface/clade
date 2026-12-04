@@ -1,9 +1,16 @@
 # =============================================================================
 # tests/test_hierarchy_pg_dispatch.py — PostgreSQL dispatch tests for NodeQuerySet.
 #
-# Verifies that ancestors_of() and descendants_of() select the correct
-# PostgreSQL code path (ltree @> / <@ lookups) when connection.vendor
-# is "postgresql".
+# Verifies that ancestors_of() and cousins_of() select the correct
+# PostgreSQL code path (ltree @> lookup, nlevel() depth filter) when
+# connection.vendor is "postgresql".
+#
+# Since #125, subtree filters (descendants_of, cousins_of) no longer
+# dispatch in NodeQuerySet: they use the portable descends_from lookup,
+# which chooses its SQL when compiled for the real connection (<@ on
+# PostgreSQL, a range elsewhere). These tests check that the lookup is used;
+# its PostgreSQL SQL runs in tests/test_descends_from.py under
+# tox -e integration.
 #
 # Strategy
 # --------
@@ -22,7 +29,7 @@
 #     │   └── E
 #     └── C
 #
-# Refs: DD-003 (#3), DD-013 (#40), DD-015, DD-016 (#56), #45, #62
+# Refs: DD-003 (#3), DD-013 (#40), DD-015, DD-016 (#56), #45, #62, #125
 # =============================================================================
 
 from unittest.mock import MagicMock, patch
@@ -30,6 +37,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import clade.managers as _managers_module
+from clade.fields import DescendsFrom
 from tests.models import SimpleNode
 
 # =============================================================================
@@ -48,6 +56,21 @@ def _pg_vendor_patch():
     mock_conn = MagicMock(wraps=real_conn)
     mock_conn.vendor = "postgresql"
     return patch.object(_managers_module, "connection", mock_conn)
+
+
+def _lookups(node) -> list:
+    """Every lookup in a WHERE tree, depth first."""
+    found = []
+    for child in getattr(node, "children", []):
+        if hasattr(child, "lookup_name"):
+            found.append(child)
+        else:
+            found.extend(_lookups(child))
+    return found
+
+
+def _uses_descends_from(qs) -> bool:
+    return any(isinstance(lookup, DescendsFrom) for lookup in _lookups(qs.query.where))
 
 
 # =============================================================================
@@ -81,21 +104,18 @@ class TestAncestorsPostgresDispatch:
 
 @pytest.mark.django_db
 class TestDescendantsPostgresDispatch:
-    """descendants_of() selects the ltree <@ lookup on PostgreSQL."""
+    """descendants_of() uses the portable descends_from lookup (#125)."""
 
-    def test_uses_descendant_of_lookup(self, tree):
-        """The generated SQL contains the <@ operator on PostgreSQL."""
+    def test_uses_descends_from_lookup(self, tree):
         with _pg_vendor_patch():
             qs = SimpleNode.objects.descendants_of(tree["B"])
-            sql = str(qs.query)
-        assert "<@" in sql
+        assert _uses_descends_from(qs)
 
-    def test_excludes_self(self, tree):
-        """descendants_of excludes the node itself (NOT id=...) on PostgreSQL."""
+    def test_same_queryset_on_every_backend(self, tree):
+        """No vendor branch is left in descendants_of()."""
         with _pg_vendor_patch():
-            qs = SimpleNode.objects.descendants_of(tree["B"])
-            sql = str(qs.query)
-        assert str(tree["B"].pk) in sql
+            pg_sql = str(SimpleNode.objects.descendants_of(tree["B"]).query)
+        assert pg_sql == str(SimpleNode.objects.descendants_of(tree["B"]).query)
 
 
 # =============================================================================
@@ -105,17 +125,16 @@ class TestDescendantsPostgresDispatch:
 
 @pytest.mark.django_db
 class TestCousinsPostgresDispatch:
-    """cousins_of() selects the ltree <@ lookup + NLevel depth filter."""
+    """cousins_of() uses descends_from + the NLevel depth filter."""
 
-    def test_uses_descendant_of_lookup(self, tree):
-        """The generated SQL contains the <@ operator (ancestor-subtree filter)."""
+    def test_uses_descends_from_lookup(self, tree):
+        """The ancestor-subtree filter goes through descends_from (#125)."""
         with _pg_vendor_patch():
             qs = SimpleNode.objects.cousins_of(tree["D"], degree=2)
-            sql = str(qs.query)
-        assert "<@" in sql
+        assert _uses_descends_from(qs)
 
     def test_excludes_closer_ancestor_branch(self, tree):
-        """The generated SQL negates the closer-ancestor <@ filter (NOT)."""
+        """The generated SQL negates the closer-ancestor filter (NOT)."""
         with _pg_vendor_patch():
             qs = SimpleNode.objects.cousins_of(tree["D"], degree=2)
             sql = str(qs.query)
@@ -130,13 +149,13 @@ class TestCousinsPostgresDispatch:
 
     def test_degree_one_dispatches_without_error(self, tree):
         """degree=1 (closer_ancestor_path == node_path) still dispatches to
-        the PostgreSQL branch without raising — the inclusive <@ operator
-        handles self-exclusion (see managers.py comment, DD-015 #55 bugfix).
+        the PostgreSQL branch without raising; the node itself is removed by
+        the explicit equality exclusion (see managers.py comment).
         """
         with _pg_vendor_patch():
             qs = SimpleNode.objects.cousins_of(tree["D"], degree=1)
             sql = str(qs.query)
-        assert "<@" in sql
+        assert _uses_descends_from(qs)
         assert "nlevel" in sql.lower()
 
     def test_queryset_not_evaluated(self, tree):
