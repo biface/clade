@@ -1,5 +1,5 @@
 <component name="ProjectRunConfigurationManager">
-  <configuration default="false" name="pytest:coverage" type="tests" folderName="2 · Other tox environments">
+  <configuration default="false" name="pytest:coverage" type="tests" folderName="2 · Occasional use">
     <module name="clade" />
     <option name="INTERPRETER_OPTIONS" value="" />
     <option name="PARENT_ENVS" value="true" />
@@ -14,7 +14,7 @@
     <EXTENSION ID="coverage" enabled="true" merge="false" runner="coverage.py">
       <option name="runner" value="coverage.py" />
     </EXTENSION>
-    <option name="_new_additionalArguments" value="--cov=clade --cov-report=term-missing -m &quot;not integration&quot;" />
+    <option name="_new_additionalArguments" value="" />
     <option name="_new_pattern" value="test_*.py" />
     <option name="_new_scriptName" value="$PROJECT_DIR$/tests" />
     <option name="_new_targetType" value="PATH" />
