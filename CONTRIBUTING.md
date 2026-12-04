@@ -58,7 +58,7 @@ tox -e black-check  # black — format check
 tox -e isort-check  # isort — import order check
 tox -e basedpyright # basedpyright — type checking
 tox -e bandit       # bandit — security analysis
-tox -e py312        # pytest — single Python version
+tox -e py312        # pytest — one Python version: py310 to py314, one CI job each
 tox -e coverage     # pytest + coverage report (editable install)
 ```
 
