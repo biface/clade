@@ -89,6 +89,12 @@ avoids this by indexing both directions internally: which models declare
 rules, and which models are named as a target by at least one rule. Saving
 *either* side, in either role, keeps the table correct.
 
+The signals are what keep it correct: `bulk_create()`, `QuerySet.update()`,
+raw SQL and `loaddata` write no Affinity row, and a later save that changes
+no rule field does not repair them. `rebuild_affinities()` and
+`manage.py clade_rebuild` do: see {ref}`perf-bypass`. What a group costs as it
+grows, and how to keep it small, is in {ref}`perf-affinity`.
+
 ## Transitivity: chaining through a shared model
 
 By default, only the relationships an `AffinityRule` explicitly names get
@@ -284,4 +290,6 @@ for that reason.
 
 - {doc}`tree` and {doc}`kinship` — the hierarchical side of Clade, entirely
   independent of Affinity.
+- {doc}`performance` — the cost of Affinity groups and closures, and the
+  rebuild tools.
 - {doc}`../reference/api` — full API reference, generated from source.

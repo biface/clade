@@ -142,7 +142,8 @@ class Migration(migrations.Migration):
   `atomic = False`.
 
 A GiST index costs space and slows writes, as any index does. The
-performance guide weighs it against the reads it serves.
+performance guide weighs it against the reads it serves, with figures:
+see {ref}`perf-gist`.
 
 (path-length)=
 ## Path length, depth and renaming
@@ -258,7 +259,7 @@ Two checks run with `manage.py check`:
   called `path`; when another field has that name, the ordering would
   silently use it.
 
-(deletion-strategies)=
+(moving-a-node)=
 ## Moving a node
 
 Assign a new parent and save: the node and its whole subtree get their new
@@ -283,7 +284,10 @@ its subtree, correctly.
 Only `save()` maintains paths and refuses cycles. `QuerySet.update()`,
 `bulk_update()` and raw SQL send no signal: a parent changed that way
 leaves the paths of the moved subtree unchanged and is not checked.
+`clade_rebuild --check` finds such writes and `rebuild_paths()` repairs
+them: see {ref}`perf-bypass`.
 
+(deletion-strategies)=
 ## Deletion strategies
 
 Deleting a node with children raises a question Clade doesn't answer for
@@ -331,6 +335,8 @@ its parent.
 
 - {doc}`kinship` — the relationship queries built on top of this tree:
   siblings, piblings, niblings, cousins.
+- {doc}`performance` — what tree operations cost, the GiST index, and
+  repairing paths written outside `save()`.
 - {doc}`affinity` — a non-hierarchical counterpart to everything on this
   page: relationships between nodes that share attribute values, with no
   parent/child link at all.
