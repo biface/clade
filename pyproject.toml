@@ -89,6 +89,19 @@ dev = [
     "django~=5.2",
 ]
 
+# -----------------------------------------------------------------------------
+# uv — local project environment (.venv)
+# `uv sync` installs the project and its runtime dependencies only; the
+# toolchain runs through `uvx --with tox-uv tox`. The constraint keeps .venv
+# on the tested matrix (Django 5.2 LTS) while `dependencies` stays open
+# (django>=5.2); it applies to uv's resolution only, never to the published
+# metadata. To drop at v0.9.0, when the Django latest environments are
+# activated. uv.lock stays local (see .gitignore).
+# Refs: DD-009 (#9), #130
+# -----------------------------------------------------------------------------
+[tool.uv]
+constraint-dependencies = ["django~=5.2"]
+
 
 # -----------------------------------------------------------------------------
 # black — code formatting
