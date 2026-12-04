@@ -382,7 +382,8 @@ READS = [
     ("root", lambda node: node.root, 1),
     ("is_leaf", lambda node: node.is_leaf, 1),
     ("is_root", lambda node: node.is_root, 0),
-    # Filters on parent_id; the grandparent through a subquery (#115).
+    # Filters on parent_id (#115); piblings take the grandparent from the
+    # node's path when it matches the node (#131).
     ("siblings", lambda node: list(node.siblings()), 1),
     ("piblings", lambda node: list(node.piblings()), 1),
     ("niblings", lambda node: list(node.niblings()), 1),
@@ -430,10 +431,37 @@ class TestTreeReads:
             list(node.piblings())
 
     def test_piblings_of_child_of_root(self, chain, django_assert_num_queries):
-        """The subquery finds no grandparent: one query, no row."""
+        """The path shows a root parent: an empty QuerySet, no query (#131)."""
         mid = reload(chain["mid"])
-        with django_assert_num_queries(1):
+        with django_assert_num_queries(0):
             assert list(mid.piblings()) == []
+
+    def test_piblings_filter_on_a_value(self, chain):
+        """The grandparent comes from the path: no subquery (#131)."""
+        node = reload(chain["node"])
+        assert str(node.piblings().query).count("SELECT") == 1
+
+    def test_piblings_without_the_path_use_a_subquery(
+        self, chain, django_assert_num_queries
+    ):
+        """A node loaded without its path: the grandparent through a
+        subquery, still one query and none to build (#115, #131)."""
+        node = SimpleNode.objects.defer("path").get(pk=chain["node"].pk)
+        with django_assert_num_queries(0):
+            qs = node.piblings()
+        assert str(qs.query).count("SELECT") == 2
+        with django_assert_num_queries(1):
+            assert [n.name for n in qs] == ["aunt"]
+
+    def test_piblings_after_a_parent_change_in_memory_use_a_subquery(
+        self, chain, django_assert_num_queries
+    ):
+        """parent_id no longer matches the path: the path is not used (#131)."""
+        node = reload(chain["node"])
+        node.parent_id = chain["root"].pk
+        with django_assert_num_queries(0):
+            qs = node.piblings()
+        assert str(qs.query).count("SELECT") == 2
 
     def test_piblings_of_child_of_root_cached(self, chain, django_assert_num_queries):
         """The cached parent is a root: an empty QuerySet, no query."""

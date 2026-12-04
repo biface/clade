@@ -208,11 +208,29 @@ class TestKinshipForest:
             SimpleNode.objects.piblings_of(forest[name])
         )
 
+    @pytest.mark.parametrize("name", ["X", "W", "P1", "Z"])
+    def test_piblings_same_without_the_path(self, forest, name):
+        """Loaded without its path, a node gets its piblings through the
+        subquery: the same answer as from the path (#131)."""
+        deferred = SimpleNode.objects.defer("path").get(pk=forest[name].pk)
+        assert _names(SimpleNode.objects.piblings_of(deferred)) == _names(
+            SimpleNode.objects.piblings_of(forest[name])
+        )
+
+    def test_piblings_follow_a_parent_changed_in_memory(self, forest):
+        """X moved under P2 in memory, not saved: its path still names P1,
+        so the grandparent is read through P2 (R2), whose only child is P2:
+        no pibling. The stale path would have given R1's children (#131)."""
+        x = forest["X"]
+        x.parent_id = forest["P2"].pk
+        assert _names(SimpleNode.objects.piblings_of(x)) == set()
+
     def test_deleted_cached_parent_is_not_used(self, db):
         """a -> b -> c, a -> s. b is deleted under ADOPT through c's cached
         parent: c, in memory, still points to b, whose primary key Django set
         to None. piblings_of(c) must not read the deleted object; b's row is
-        gone, so c's stale parent has no parent and c no pibling."""
+        gone, so c's stale parent has no parent and c no pibling. c's path,
+        stale as well ("a.b.c"), must not be read either (#131)."""
         a = AdoptNode.objects.create(name="a")
         b = AdoptNode.objects.create(name="b", parent=a)
         AdoptNode.objects.create(name="s", parent=a)
