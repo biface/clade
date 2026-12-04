@@ -8,8 +8,9 @@ l'environnement de développement et soumettre des modifications.
 ## Prérequis
 
 - Python 3.10 ou supérieur
-- [uv](https://github.com/astral-sh/uv) pour la gestion de l'environnement virtuel
-- [tox](https://tox.wiki/) + [tox-uv](https://github.com/tox-dev/tox-uv)
+- [uv](https://github.com/astral-sh/uv), qui gère l'environnement local et
+  lance [tox](https://tox.wiki/) avec [tox-uv](https://github.com/tox-dev/tox-uv)
+  par `uvx` : ni l'un ni l'autre n'est à installer
 - PyCharm est l'IDE recommandé, mais tout éditeur convient
 
 Pour les tests d'intégration uniquement :
@@ -24,15 +25,31 @@ Pour les tests d'intégration uniquement :
 ```bash
 git clone git@gitlab.com:open-works/clade.git
 cd clade
-uv venv
-uv sync --extra dev
+uv sync              # ou uv sync -p 3.14 pour choisir l'interpréteur
 ```
+
+`uv sync` crée `.venv` avec le projet et ses seules dépendances d'exécution.
+`[tool.uv] constraint-dependencies` dans `pyproject.toml` y maintient Django
+sur la version testée (5.2 LTS) ; la contrainte ne s'applique qu'à la
+résolution de uv, jamais au paquet publié. `uv.lock` reste local (ignoré par
+git). L'outillage — linters, vérification des types, tests, couverture,
+documentation — passe par tox, jamais par `.venv`.
 
 ---
 
 ## Lancer les vérifications en local
 
-Toutes les vérifications qualité sont orchestrées par tox :
+Toutes les vérifications qualité sont orchestrées par tox, lancé par `uvx`
+pour que tox et tox-uv soient aussi récents qu'en CI :
+
+```bash
+uvx --with tox-uv tox -e pre-push
+```
+
+`--with tox-uv` permet à tox d'utiliser uv dès le départ au lieu
+d'installer tox-uv lui-même. Dans la suite de ce document, `tox` désigne
+`uvx --with tox-uv tox`. Les configurations PyCharm de `.run/` l'appellent
+de la même façon.
 
 ```bash
 tox -e pre-push     # chaîne complète : format + qualité + tests + couverture
@@ -46,6 +63,36 @@ tox -e coverage     # pytest + rapport de couverture (install éditable)
 ```
 
 Tous les environnements doivent passer avant d'ouvrir une merge request.
+
+### Le marqueur `scale`
+
+Les cas de comptage de requêtes à N = 1 000 (`tests/test_query_counts.py`) et
+les cas de grands lots de `tests/test_batching.py` portent le marqueur
+`scale`. Leur résultat ne dépend pas de la version de Python et ils durent
+plusieurs secondes : ils s'exécutent une fois par pipeline, dans `py312` et
+`coverage` ; `py310`, `py311`, `py313` et `py314` les désélectionnent. Pour
+les lancer en local : `tox -e py312`, ou seuls avec
+`pytest -m "scale and not integration"`.
+
+Marquer un nouveau test `scale` lorsque son résultat ne dépend pas de la
+version de Python et qu'il dure plus de quelques secondes.
+
+### Tests de comptage de requêtes
+
+`tests/test_query_counts.py` fixe chaque chemin d'écriture et de lecture de
+clade à un nombre exact d'instructions SQL, et prouve qu'une opération qui
+ne doit pas croître avec N envoie le même nombre à N = 10 et N = 1 000.
+
+- Les comptes sont exacts. Une modification qui en change un le met à jour
+  dans la même merge request, avec sa raison dans le commentaire qui le
+  consigne.
+- Quand une optimisation change un compte, garder le test existant et son
+  scénario, ajuster le compte, puis ajouter les nouveaux cas.
+- Un terme qui dépend du backend — le nombre de lignes qu'une écriture en
+  masse envoie par instruction, la façon dont le `CASCADE` de Django met une
+  clé étrangère à NULL sur MariaDB — est calculé à partir du backend
+  (`clade._batching`, `connection.features`, `connection.ops`), jamais évité
+  en gardant N petit.
 
 ---
 
@@ -143,7 +190,7 @@ Tous les autres environnements la désélectionnent : `tox -e pre-push` ne la
 lance jamais.
 
 ```bash
-tox -e benchmark                          # exécution complète, moins de 25 minutes sur la machine de référence
+tox -e benchmark                          # exécution complète
 tox -e benchmark -- -k "flat-1000-"       # une forme et une taille
 CLADE_BENCH_BUDGET=1 tox -e benchmark     # moins de rounds, exécution rapide
 ```
@@ -161,16 +208,27 @@ CLADE_BENCH_BUDGET=1 tox -e benchmark     # moins de rounds, exécution rapide
   `CLADE_BENCH_BUDGET` secondes (10 par défaut), entre 1 et 10. Chaque round
   s'exécute dans un savepoint annulé ensuite : tous partent du même arbre.
 - **Tailles** : N = 100 à 100 000 par pas de √10, soit trois décades. Une
-  chaîne est aussi profonde que longue (profondeurs 3 à 1 000), et sa
-  profondeur est plafonnée par le champ de chemin : les
-  profondeurs que le moteur refuse (environ 88 niveaux sur MariaDB avec
-  `max_length=255` par défaut, environ 810 sur PostgreSQL) sont signalées
-  comme ignorées. Les composantes de fermeture s'arrêtent à n = 1 000 : elles
-  contiennent n(n−1)/2 lignes.
+  chaîne est aussi profonde que longue, sa profondeur est donc plafonnée par
+  le champ de chemin : clade refuse un chemin plus long que `max_length`, et
+  avec le champ par défaut les points les plus profonds de la grille de la
+  chaîne sont signalés comme ignorés. La chaîne ne couvre donc jamais les
+  deux décades qu'exige une classe de croissance. Les composantes de
+  fermeture s'arrêtent à n = 1 000 : elles contiennent n(n−1)/2 lignes.
+- **Ordre et compaction** : chaque module compacte ses tables une fois
+  construites, hors de la transaction de test (`VACUUM FULL ANALYZE` sur
+  PostgreSQL, statistiques seules ailleurs), puis mesure les lectures avant
+  les écritures, chaque variante GiST juste après son opération, et en
+  dernier les écritures qui réécrivent toute la table. Chaque round d'une
+  écriture est annulé, et sur PostgreSQL une écriture annulée laisse des
+  versions mortes de lignes : des lectures mesurées après de telles
+  écritures parcourraient plus de pages que la table n'en contient. Garder
+  cet ordre en ajoutant une opération (`tests/test_bench_order.py` le
+  vérifie).
 - **Exécutions de référence** : l'exécution de base, avant les optimisations
   d'un jalon, et l'exécution finale, après, sont faites sur la même machine et
-  versionnées sous `docs/source/performance/data/`, à côté du guide de
-  performance qui les présente.
+  versionnées sous `docs/source/performance/data/`. Le guide de performance
+  (`docs/source/concepts/performance.md`) les présente, avec les tableaux qui
+  en sont générés sous `docs/source/performance/`.
 
 Pour analyser un rapport — exposant, modèles ajustés et classe de croissance
 par opération, forme et moteur, en tableau Markdown, avec en option une figure

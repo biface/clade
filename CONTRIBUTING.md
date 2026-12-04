@@ -8,8 +8,9 @@ the development environment and how to submit changes.
 ## Prerequisites
 
 - Python 3.10 or later
-- [uv](https://github.com/astral-sh/uv) for virtual environment management
-- [tox](https://tox.wiki/) + [tox-uv](https://github.com/tox-dev/tox-uv)
+- [uv](https://github.com/astral-sh/uv), which manages the local environment
+  and runs [tox](https://tox.wiki/) with [tox-uv](https://github.com/tox-dev/tox-uv)
+  through `uvx`: neither needs to be installed
 - PyCharm is the recommended IDE, but any editor works
 
 For integration tests only:
@@ -24,15 +25,31 @@ For integration tests only:
 ```bash
 git clone git@gitlab.com:open-works/clade.git
 cd clade
-uv venv
-uv sync --extra dev
+uv sync              # or uv sync -p 3.14 to choose the interpreter
 ```
+
+`uv sync` creates `.venv` with the project and its runtime dependencies
+only. `[tool.uv] constraint-dependencies` in `pyproject.toml` keeps Django
+there on the tested release (5.2 LTS); it applies to uv's resolution, never
+to the published package. `uv.lock` stays local (gitignored). The toolchain
+— linters, type checker, tests, coverage, documentation — runs through
+tox, never from `.venv`.
 
 ---
 
 ## Running the checks locally
 
-All quality checks are orchestrated by tox:
+All quality checks are orchestrated by tox, run through `uvx` so that tox
+and tox-uv are as recent as in CI:
+
+```bash
+uvx --with tox-uv tox -e pre-push
+```
+
+`--with tox-uv` lets tox use uv from the start instead of provisioning
+tox-uv itself. In the rest of this document, `tox` stands for
+`uvx --with tox-uv tox`. The PyCharm run configurations of `.run/` call it
+the same way.
 
 ```bash
 tox -e pre-push     # full chain: format + quality + tests + coverage
@@ -46,6 +63,33 @@ tox -e coverage     # pytest + coverage report (editable install)
 ```
 
 All environments must pass before opening a merge request.
+
+### The `scale` marker
+
+The query-count cases at N = 1,000 (`tests/test_query_counts.py`) and the
+large-batch cases of `tests/test_batching.py` are marked `scale`. Their
+result does not depend on the Python version and they take several seconds,
+so they run once per pipeline, in `py312` and `coverage`; `py310`, `py311`,
+`py313` and `py314` deselect them. Run them locally with `tox -e py312`, or
+alone with `pytest -m "scale and not integration"`.
+
+Mark a new test `scale` when its result does not depend on the Python
+version and it takes more than a few seconds.
+
+### Query-count tests
+
+`tests/test_query_counts.py` pins every write and read path of clade to an
+exact number of SQL statements, and proves that an operation which must not
+grow with N sends the same number at N = 10 and N = 1,000.
+
+- Counts are exact. A change that alters one updates it in the same merge
+  request, with the reason in the comment that records it.
+- When an optimisation changes a count, keep the existing test and its
+  scenario, adjust the count, then add the new cases.
+- A term that belongs to the backend — how many rows a bulk write sends per
+  statement, how Django's `CASCADE` nulls a foreign key on MariaDB — is
+  computed from the backend (`clade._batching`, `connection.features`,
+  `connection.ops`), never avoided by keeping N small.
 
 ---
 
@@ -141,7 +185,7 @@ and real signals, and reports timings only: nothing fails on a slow result.
 Every other environment deselects it, so `tox -e pre-push` never runs it.
 
 ```bash
-tox -e benchmark                          # full run, under 25 minutes on the reference machine
+tox -e benchmark                          # full run
 tox -e benchmark -- -k "flat-1000-"       # one shape and size
 CLADE_BENCH_BUDGET=1 tox -e benchmark     # fewer rounds, quicker run
 ```
@@ -158,15 +202,25 @@ CLADE_BENCH_BUDGET=1 tox -e benchmark     # fewer rounds, quicker run
   1 and 10. Each round runs in a savepoint rolled back afterwards, so every
   round starts from the same tree.
 - **Sizes**: N = 100 to 100,000 in steps of √10, three decades. A chain is
-  as deep as it is long (depths 3 to 1,000), and its depth is capped by the
-  path field: depths the engine refuses
-  (about 88 levels on MariaDB with the default `max_length=255`, about 810 on
-  PostgreSQL) are reported as skipped. Closure components stop at n = 1,000:
-  they hold n(n−1)/2 rows.
+  as deep as it is long, so its depth is capped by the path field: clade
+  refuses a path longer than `max_length`, and with the default field the
+  deeper points of the chain grid are reported as skipped. The chain
+  therefore never spans the two decades a growth class needs. Closure
+  components stop at n = 1,000: they hold n(n−1)/2 rows.
+- **Order and compaction**: each module compacts its tables once they are
+  built, outside the test transaction (`VACUUM FULL ANALYZE` on PostgreSQL,
+  statistics only elsewhere), then measures the reads before the writes,
+  each GiST variant right after its operation, and last the writes that
+  rewrite the whole table. Every round of a write is rolled back, and on
+  PostgreSQL a rolled-back write leaves dead row versions behind: reads
+  measured after such writes would scan more pages than the table holds.
+  Keep this order when adding an operation (`tests/test_bench_order.py`
+  checks it).
 - **Reference runs**: the baseline run before a milestone's optimisations and
   the final run after them are taken on the same machine and committed under
-  `docs/source/performance/data/`, next to the performance guide that
-  presents them.
+  `docs/source/performance/data/`. The performance guide
+  (`docs/source/concepts/performance.md`) presents them, with the tables
+  generated from them under `docs/source/performance/`.
 
 To analyse a report — exponent, fitted models and growth class per
 operation, shape and engine, as a Markdown table, optionally with one SVG
