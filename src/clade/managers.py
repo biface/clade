@@ -34,10 +34,13 @@
 # --------------------
 # siblings_of() and piblings_of() compare parent_id values and never load
 # the parent object; a root has no sibling, so two trees of a forest share
-# no kinship (#115).
+# no kinship (#115). piblings_of() reads the grandparent's key from the
+# node's own path when that path matches the node (#131): the planner then
+# filters parent_id on a value and uses its index, where a subquery hid
+# the value and let PostgreSQL walk a whole flat family.
 #
 # Refs: DD-003 (#3), DD-013 (#40), DD-015, DD-016 (#56), DD-020 (#107), #45,
-#       #115, #116
+#       #115, #116, #131
 # =============================================================================
 
 from __future__ import annotations
@@ -63,6 +66,34 @@ def _cached_parent(node):
     if parent is None or parent.pk is None or parent.pk != node.parent_id:
         return None
     return parent
+
+
+#: Returned by _grandparent_from_path() when the path cannot tell.
+_UNKNOWN = object()
+
+
+def _grandparent_from_path(node):
+    """The key of *node*'s grandparent as its path names it (#131).
+
+    Every label of a path is the key of a node (``_join()`` in
+    ``clade.signals``), so a path ``... .g.p.n`` names the grandparent
+    ``g``. ``None`` when the parent is a root (two labels); ``_UNKNOWN``
+    when the path cannot be trusted: not loaded (deferred), empty, or not
+    ending with the node's key and ``parent_id``, as when ``parent_id``
+    was changed in memory. Never a query.
+    """
+    field = get_path_field(type(node))
+    path = node.__dict__.get(field.attname)
+    if not path:
+        return _UNKNOWN
+    labels = path.split(".")
+    if (
+        len(labels) < 2
+        or labels[-1] != str(node.pk)
+        or labels[-2] != str(node.parent_id)
+    ):
+        return _UNKNOWN
+    return labels[-3] if len(labels) > 2 else None
 
 
 class NodeQuerySet(models.QuerySet):
@@ -170,12 +201,21 @@ class NodeQuerySet(models.QuerySet):
         Returns an empty QuerySet if *node* is a root, or if its parent is
         one (roots are not siblings, see ``siblings_of()``).
 
-        The parent is never loaded (#115). Its own parent comes from the
-        cached parent object when there is one, still pointed to by
-        ``parent_id`` and not deleted (Django sets a deleted instance's
-        primary key to ``None``); otherwise from a subquery on its key, in
-        the single query that evaluates the QuerySet. A parent that is a
-        root, or no longer exists, yields ``NULL`` there, hence no row.
+        The parent is never loaded (#115); building the QuerySet costs no
+        query. The grandparent's key comes, in this order:
+
+        - from the cached parent object, still pointed to by ``parent_id``
+          and not deleted (Django sets a deleted instance's primary key to
+          ``None``);
+        - when no parent is cached, from the node's path, if it ends with
+          the node's key and ``parent_id`` (#131). Like ``ancestors_of()``,
+          this trusts the path the instance was loaded with;
+        - otherwise from a subquery on the parent's key, in the single
+          query that evaluates the QuerySet. A parent that is a root, or no
+          longer exists, yields ``NULL`` there, hence no row.
+
+        A cached parent that cannot be used (deleted, or no longer the one
+        ``parent_id`` names) marks a stale instance: its path is not read.
         """
         if node.parent_id is None:
             return self.none()
@@ -184,6 +224,12 @@ class NodeQuerySet(models.QuerySet):
             if parent.parent_id is None:
                 return self.none()
             return self.filter(parent_id=parent.parent_id).exclude(pk=parent.pk)
+        if not node._meta.get_field("parent").is_cached(node):
+            grandparent = _grandparent_from_path(node)
+            if grandparent is None:
+                return self.none()
+            if grandparent is not _UNKNOWN:
+                return self.filter(parent_id=grandparent).exclude(pk=node.parent_id)
         manager = type(node)._base_manager.using(self.db)
         grandparent = manager.filter(pk=node.parent_id).values("parent_id")[:1]
         return self.filter(parent_id=Subquery(grandparent)).exclude(pk=node.parent_id)

@@ -61,8 +61,12 @@ compared through `parent_id`. `piblings_of(node)` returns the siblings of
 `node`'s parent; `niblings_of(node)` filters on `parent__in=siblings_of(node)`.
 None of them loads the parent object: building the queryset costs no query,
 evaluating it costs one. `piblings_of()` takes the grandparent from the cached
-parent when there is one (for instance after `select_related("parent")`), and
-otherwise from a subquery. As of the current version, both
+parent when there is one (for instance after `select_related("parent")`);
+otherwise from the node's own path, whose labels are the keys of its
+ancestors, when that path matches the node; and only failing both, from a
+subquery (a node loaded without its path, or whose parent was changed in
+memory). Like `ancestors()`, it trusts the path the instance was loaded with.
+As of the current version, both
 use a **fixed degree only**: there's no "grand-pibling" (your grandparent's
 sibling) or equivalent extended reach. A configurable-degree variant is
 planned but not yet implemented.
