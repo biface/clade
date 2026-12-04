@@ -38,6 +38,14 @@
 # statement on PostgreSQL. Reads of partners use subqueries, never a
 # literal list of keys (#128).
 #
+# Stored values
+# -------------
+# Affinity.value holds the text of a value as the database returns it, not
+# str() of the value in memory (#129): equal values written in different
+# forms (Decimal("1.5") and Decimal("1.50"), 1 and True, one instant in two
+# time zones) must share one (channel, value) group, since the closure
+# groups rows by that text (DD-018).
+#
 # Resync on save
 # --------------
 # A save resynchronises only the rules whose field changed, compared with
@@ -46,19 +54,23 @@
 # save() are repaired by the rebuild tools (#122), not by a resave.
 #
 # Refs: DD-004 (#4), DD-005 (#5, amended 2026-08 — allowlist), DD-020 (#107),
-#       #66, #109, #119, #120, #128
+#       #66, #109, #119, #120, #128, #129
 # =============================================================================
 
 from __future__ import annotations
 
+import datetime
 from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, cast
 
+from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import models, router
+from django.db.backends.utils import format_number
 from django.db.models import Q
+from django.utils import timezone
 
 from clade._batching import insert_batch_size
 
@@ -465,6 +477,44 @@ def _is_symmetric_self_rule(source_model: type[Model], rule: AffinityRule) -> bo
     return rule.local_field == rule.target_field and _target_of(rule) is source_model
 
 
+def _affinity_value(field: Field, value) -> str:
+    """The text ``Affinity.value`` stores for *value*, a value of *field* (#129).
+
+    It is ``str()`` of the value as the database returns it, computed
+    without a query, so that every form of one value gives one text:
+
+    - the field's ``to_python()`` first, as the field prepares a value
+      for the database (``"05"`` becomes ``5``, ``1`` becomes ``True``,
+      a UUID string becomes a ``UUID``, a datetime given to a
+      ``DateField`` becomes its date in the current time zone);
+    - a ``DecimalField`` value is formatted to its declared decimal
+      places, as every backend returns it (``Decimal("1.5")`` gives
+      ``"1.50"`` for ``decimal_places=2``);
+    - a ``DateTimeField`` value is written in UTC when ``USE_TZ`` is on,
+      as the database returns it; a naive one is first read in the
+      default time zone, as Django does when it saves it.
+
+    *value* has just been saved through *field*, which already accepted
+    it: ``to_python()`` cannot refuse it here.
+    """
+    value = field.to_python(value)
+    if isinstance(field, models.DecimalField):
+        # format_number() returns None for None only; callers never pass None.
+        return cast("str", format_number(value, field.max_digits, field.decimal_places))
+    if isinstance(field, models.DateTimeField) and settings.USE_TZ:
+        if timezone.is_naive(value):
+            value = timezone.make_aware(value, timezone.get_default_timezone())
+        return str(value.astimezone(datetime.timezone.utc))
+    return str(value)
+
+
+def _rule_field(model: type[Model], name: str) -> Field:
+    """The field *name* of *model*: a rule field is a concrete scalar
+    field (clade.E002), never a relation."""
+    meta = model._meta  # type: ignore[reportAttributeAccessIssue]
+    return cast("Field", meta.get_field(name))
+
+
 def _sync_source_instance(
     instance, source_model: type[Model], rule: AffinityRule
 ) -> None:
@@ -495,6 +545,7 @@ def _sync_source_instance(
     value = getattr(instance, rule.local_field, None)
     if value is None:
         return  # NULL never matches — nothing to recreate.
+    text = _affinity_value(_rule_field(source_model, rule.local_field), value)
 
     target_model = _target_of(rule)
     ct_target = ContentType.objects.get_for_model(target_model)
@@ -518,7 +569,7 @@ def _sync_source_instance(
                 content_type_b=ct_target,
                 object_id_b=side_b,
                 channel=rule.channel,
-                value=str(value),
+                value=text,
             )
         )
     _bulk_create_affinities(rows)
@@ -552,6 +603,7 @@ def _sync_target_instance(
     value = getattr(instance, rule.target_field, None)
     if value is None:
         return  # NULL never matches — nothing to recreate.
+    text = _affinity_value(_rule_field(target_model, rule.target_field), value)
 
     sources = (
         _default_manager(source_model)
@@ -567,7 +619,7 @@ def _sync_target_instance(
                 content_type_b=ct_target,
                 object_id_b=instance.pk,
                 channel=rule.channel,
-                value=str(value),
+                value=text,
             )
             for src_pk in sources
             if not (ct_source.pk == ct_target.pk and src_pk == instance.pk)
@@ -628,11 +680,9 @@ def _changed_fields(model: type[Model], instance, snapshot: dict) -> set[str]:
     compares as the database returns it. A value ``to_python()`` refuses
     counts as changed: a needless resync costs queries, never wrong rows.
     """
-    meta = model._meta  # type: ignore[reportAttributeAccessIssue]
     changed = set()
     for name, stored in snapshot.items():
-        # A rule field is a concrete scalar field (clade.E002), never a relation.
-        field = cast("Field", meta.get_field(name))
+        field = _rule_field(model, name)
         try:
             saved = field.to_python(getattr(instance, name))
         except ValidationError:
