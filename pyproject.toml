@@ -29,7 +29,7 @@ packages = ["src/clade"]
 # -----------------------------------------------------------------------------
 [project]
 name            = "django-clade"
-version         = "0.8.0rc1"
+version         = "0.8.0"
 description     = "A Django module for managing hierarchical data models through a node tree, with kinship relationship queries and optional database-native optimisations."
 readme          = "README.md"
 license         = { file = "LICENSE.txt" }
@@ -46,7 +46,7 @@ keywords = [
     "adjacency",
 ]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 4 - Beta",
     "Framework :: Django",
     "Framework :: Django :: 5.2",
     "Intended Audience :: Developers",
@@ -70,7 +70,7 @@ dependencies = [
 Repository = "https://gitlab.com/open-works/clade"
 Issues     = "https://gitlab.com/open-works/clade/-/issues"
 Changelog  = "https://gitlab.com/open-works/clade/-/blob/main/CHANGELOG.md"
-Mirror     = "https://github.com/open-works/clade"
+Mirror     = "https://github.com/biface/clade"
 
 [project.optional-dependencies]
 dev = [
