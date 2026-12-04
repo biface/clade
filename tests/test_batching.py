@@ -15,7 +15,9 @@
 #     partner key>), a literal list as long as the group.
 #
 # The sizes come from the backend: Django's own limits on SQLite, the
-# server's max_allowed_packet on MariaDB, no limit on PostgreSQL.
+# server's max_allowed_packet on MariaDB, no limit on PostgreSQL. A
+# bulk_update() also stops at UPDATE_BATCH_LIMIT rows, which bounds the cost
+# of Django's CASE (rows x branches) where no backend limit applies (#122).
 #
 # The SQLite failures are reproduced on the real engine: the connection's
 # variable limit is lowered to the value Django assumes (999) with
@@ -24,7 +26,7 @@
 # reproduced with a group sized from the server's max_allowed_packet.
 #
 # Refs: DD-005 (#5), DD-014 (#41), DD-019 (#100), DD-020 (#107), #110, #114,
-#       #128
+#       #122, #128
 # =============================================================================
 
 import contextlib
@@ -36,13 +38,16 @@ import pytest
 from django.db import connection
 
 from clade._batching import (
+    UPDATE_BATCH_LIMIT,
     in_chunks,
     insert_batch_size,
     max_allowed_packet,
     row_size_bound,
+    update_batch_size,
 )
 from clade.affinity import Affinity, affinities_of, affinities_of_grouped
-from tests.models import AdoptNode, AffinityDepartment, AffinityProject
+from clade.fields import get_path_field
+from tests.models import AdoptNode, AffinityDepartment, AffinityProject, SimpleNode
 
 requires_sqlite = pytest.mark.skipif(
     connection.vendor != "sqlite", reason="SQLite variable-limit case"
@@ -105,6 +110,31 @@ class TestInsertBatchSize:
             assert size < len(objs)
         else:  # pragma: no cover — integration runs on PostgreSQL and MariaDB
             pytest.fail(f"unexpected engine {connection.vendor}")
+
+
+@pytest.mark.django_db
+class TestUpdateBatchSize:
+    def _size(self, objs):
+        return update_batch_size(SimpleNode, [get_path_field(SimpleNode)], objs)
+
+    def test_never_below_one_nor_above_the_limit(self):
+        assert 1 <= self._size([None]) <= UPDATE_BATCH_LIMIT
+        assert self._size([None] * 1_000_000) <= UPDATE_BATCH_LIMIT
+
+    @requires_sqlite
+    def test_sqlite_follows_django_below_the_limit(self):
+        objs = [None] * 1_000_000
+        pk = SimpleNode._meta.pk
+        django = connection.ops.bulk_batch_size(
+            [pk, pk, get_path_field(SimpleNode)], objs
+        )
+        assert self._size(objs) == min(django, UPDATE_BATCH_LIMIT)
+
+    @pytest.mark.integration
+    def test_engine_value(self):
+        """PostgreSQL sets no limit: the CASE bound applies. MariaDB's
+        packet carries far more than the bound."""
+        assert self._size([None] * 1_000_000) == UPDATE_BATCH_LIMIT
 
 
 @pytest.mark.django_db

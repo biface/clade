@@ -57,7 +57,11 @@
 # deleted depends on the content type ids and primary keys (a derived row
 # is stored in sorted orientation), so that term is computed too.
 #
-# Refs: DD-020 (#107), #110, #113, #114, #115, #119, #121, #128
+# The rebuild tools (#122) read once per model or channel, plus two
+# queries per declared rule for Affinity; their writes are batched by
+# update_batch_size() and insert_batch_size().
+#
+# Refs: DD-020 (#107), #110, #113, #114, #115, #119, #121, #122, #128
 # =============================================================================
 
 import math
@@ -68,8 +72,15 @@ from django.contrib.contenttypes.models import ContentType
 from django.db import connection
 from django.db.models.sql.constants import GET_ITERATOR_CHUNK_SIZE
 
-from clade._batching import in_chunks, insert_batch_size, max_allowed_packet
+from clade._batching import (
+    in_chunks,
+    insert_batch_size,
+    max_allowed_packet,
+    update_batch_size,
+)
 from clade.affinity import Affinity, _recompute_shared_closure
+from clade.fields import get_path_field
+from clade.rebuild import rebuild_affinities, rebuild_paths
 from tests.models import (
     AdoptNode,
     AffinityDepartment,
@@ -744,3 +755,53 @@ class TestAffinityReads:
         dept = reload(AffinityDepartment.objects.create(name="dept", manager="L"))
         with django_assert_num_queries(2):
             {key: list(rows) for key, rows in dept.affinities_grouped().items()}
+
+
+# ---------------------------------------------------------------------------
+# Rebuild tools (#122)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+class TestRebuild:
+    """One read, then batches: constant in N except for batching."""
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_paths_of_a_consistent_tree(self, n, django_assert_num_queries):
+        flat(SimpleNode, n)
+        with django_assert_num_queries(1):
+            rebuild_paths(SimpleNode)
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_paths_check(self, n, django_assert_num_queries):
+        flat(SimpleNode, n)
+        SimpleNode.objects.update(path="")
+        with django_assert_num_queries(1):
+            rebuild_paths(SimpleNode, check=True)
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_paths_all_broken(self, n, django_assert_num_queries):
+        flat(SimpleNode, n)
+        SimpleNode.objects.update(path="")
+        objs = list(SimpleNode.objects.all())
+        size = update_batch_size(SimpleNode, [get_path_field(SimpleNode)], objs)
+        with django_assert_num_queries(1 + math.ceil(len(objs) / size)):
+            rebuild_paths(SimpleNode)
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_affinities_of_a_consistent_group(self, n, django_assert_num_queries):
+        """AffinityDepartment names two channels ("geo", "management") and
+        one rule in each: one read per channel, two queries per rule."""
+        projects(n, cost_center="X")
+        AffinityDepartment.objects.create(name="dept", region="X")
+        with django_assert_num_queries(2 + 2 * 2):
+            rebuild_affinities([AffinityDepartment])
+
+    @pytest.mark.parametrize("n", SIZES)
+    def test_affinities_of_a_wiped_group(self, n, django_assert_num_queries):
+        """The same reads, then the n direct rows in INSERT batches."""
+        projects(n, cost_center="X")
+        AffinityDepartment.objects.create(name="dept", region="X")
+        Affinity.objects.all().delete()
+        with django_assert_num_queries(2 + 2 * 2 + affinity_insert_batches(n)):
+            rebuild_affinities([AffinityDepartment])

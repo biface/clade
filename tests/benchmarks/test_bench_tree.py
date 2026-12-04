@@ -1,7 +1,11 @@
 # =============================================================================
 # tests/benchmarks/test_bench_tree.py — Tree operations (#111, DD-020).
 #
-# Three shapes, each built through real saves and real signals (DD-006):
+# Three shapes, inserted with bulk_create() and given their paths by
+# rebuild_paths() (#122), which #111 allowed for the large fixtures: the
+# rows (keys, parents, paths) are those real saves give, which
+# tests/test_bench_builders.py checks against saves at small N. The
+# measured operations always go through real saves and signals (DD-006).
 #
 #   chain     N nodes, each the child of the previous one (N = depth).
 #   flat      one root and N - 1 leaves.
@@ -22,8 +26,12 @@
 # to the benchmark table inside the test transaction, which rolls it back.
 # The rows without the index stay comparable with the baseline run.
 #
+# Rebuild tools (#122): `rebuild_paths` rewrites every path after they were
+# emptied (untimed, in `prepare`); `check_paths` audits the consistent tree.
+# Neither exists in the baseline run: measured from the final run on.
+#
 # Refs: DD-020 (#107), DD-006 (#6), DD-013 (#40), DD-014 (#41), DD-016,
-#       #111, #117
+#       #111, #117, #122
 # =============================================================================
 
 from __future__ import annotations
@@ -32,10 +40,13 @@ from dataclasses import dataclass
 
 import pytest
 from django.apps import apps
+from django.core.management.color import no_style
 from django.db import DatabaseError, connection, transaction
 from django.db.migrations.state import ProjectState
 
+from clade._batching import insert_batch_size
 from clade.fields import AddPathGistIndex
+from clade.rebuild import rebuild_paths
 from tests.benchmarks._support import (
     BRANCHING,
     CHAIN_GRID,
@@ -58,30 +69,40 @@ class Tree:
     deepest: int
 
 
+def _insert(parents: list[int | None]) -> None:
+    """Nodes 1..n with *parents* (by key), then their paths (#122).
+
+    The keys are those of saves into an emptied table (sequences reset by
+    empty_tables()); the sequence is then set past them, so that the
+    measured creations get the next keys, as after saves.
+    """
+    objs = [
+        BenchNode(pk=pk, parent_id=parent) for pk, parent in enumerate(parents, start=1)
+    ]
+    BenchNode.objects.bulk_create(objs, batch_size=insert_batch_size(BenchNode, objs))
+    with connection.cursor() as cursor:
+        for sql in connection.ops.sequence_reset_sql(no_style(), [BenchNode]):
+            cursor.execute(sql)
+    rebuild_paths(BenchNode)
+
+
 def _build_chain(n: int) -> Tree:
-    node = root = BenchNode.objects.create()
-    for _ in range(n - 1):
-        node = BenchNode.objects.create(parent=node)
-    return Tree("chain", n, root.pk, node.pk)
+    _insert([None] + list(range(1, n)))
+    return Tree("chain", n, 1, n)
 
 
 def _build_flat(n: int) -> Tree:
-    root = BenchNode.objects.create()
-    leaf = root
-    for _ in range(n - 1):
-        leaf = BenchNode.objects.create(parent=root)
-    return Tree("flat", n, root.pk, leaf.pk)
+    _insert([None] + [1] * (n - 1))
+    return Tree("flat", n, 1, n)
 
 
 def _build_balanced(n: int) -> Tree:
-    nodes = [BenchNode.objects.create()]
-    for i in range(1, n):
-        nodes.append(BenchNode.objects.create(parent=nodes[(i - 1) // BRANCHING]))
+    _insert([None] + [(i - 1) // BRANCHING + 1 for i in range(1, n)])
     # Level k starts at index (b**k - 1) / (b - 1); find the last level.
     start, width = 0, 1
     while start + width < n:
         start, width = start + width, width * BRANCHING
-    return Tree("balanced", n, nodes[0].pk, nodes[start].pk)
+    return Tree("balanced", n, 1, start + 1)
 
 
 _BUILDERS = {"chain": _build_chain, "flat": _build_flat, "balanced": _build_balanced}
@@ -103,9 +124,10 @@ _PARAMS = (
 def bench_tree(request, django_db_setup, django_db_blocker):
     """Build one (shape, N) tree, committed, for the whole module.
 
-    A chain deeper than the engine accepts is skipped with the engine's
-    own error, and so is a chain whose path the engine shortened (MariaDB
-    without strict mode truncates instead of refusing).
+    A chain whose paths exceed the path field is skipped with clade's
+    PathLengthError (a DatabaseError, as the engine's own refusal was
+    before #116), and so is a chain whose path the engine shortened
+    (MariaDB without strict mode truncates instead of refusing).
     """
     shape, n = request.param
     with django_db_blocker.unblock():
@@ -195,6 +217,15 @@ _OPS = {
     "cousins": (
         lambda t: (_get(t.deepest),),
         lambda node: list(node.cousins(degree=2)),
+    ),
+    # Rebuild tools (#122)
+    "rebuild_paths": (
+        lambda t: (BenchNode.objects.update(path=""),),
+        lambda _: rebuild_paths(BenchNode),
+    ),
+    "check_paths": (
+        lambda t: (),
+        lambda: rebuild_paths(BenchNode, check=True),
     ),
 }
 

@@ -13,7 +13,11 @@
 # Separate module from the closure benchmarks: each module empties the
 # Affinity table, and a measured table must hold only its own group.
 #
-# Refs: DD-005 (#5), DD-020 (#107), DD-006 (#6), #111
+# Rebuild tools (#122): `rebuild_affinities` after the group's rows were
+# deleted (untimed, in `prepare`), `check_affinities` on the consistent
+# group. Neither exists in the baseline run: measured from the final run on.
+#
+# Refs: DD-005 (#5), DD-020 (#107), DD-006 (#6), #111, #122
 # =============================================================================
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ import pytest
 from django.db import transaction
 
 from clade.affinity import Affinity
+from clade.rebuild import rebuild_affinities
 from tests.benchmarks._support import GRID, analyze_tables, empty_tables, measure
 from tests.models import BenchSource, BenchTarget
 
@@ -31,6 +36,7 @@ pytestmark = [pytest.mark.benchmark, pytest.mark.django_db]
 
 _VALUE = "g"
 _TABLES = (Affinity, BenchSource, BenchTarget)
+_MODELS = (BenchSource, BenchTarget)
 
 
 @dataclass(frozen=True)
@@ -73,6 +79,16 @@ _OPS = {
     "resave_unchanged": (lambda g: (_get(g.member),), lambda s: s.save()),
     "leave": (lambda g: (_get(g.member), "other"), _set_tag),
     "delete_member": (lambda g: (_get(g.member),), lambda s: s.delete()),
+    # Rebuild tools (#122): the group's rows deleted untimed, then rebuilt;
+    # the consistent group audited.
+    "rebuild_affinities": (
+        lambda g: (Affinity.objects.all().delete(),),
+        lambda _: rebuild_affinities(_MODELS),
+    ),
+    "check_affinities": (
+        lambda g: (),
+        lambda: rebuild_affinities(_MODELS, check=True),
+    ),
 }
 
 

@@ -11,7 +11,10 @@
 #           Measured: `close`, the partner taking the value (closure from
 #           scratch).
 #   closed  the same, after that save. Measured: a member resaved
-#           unchanged, a member leaving the value, a member deleted.
+#           unchanged, a member leaving the value, a member deleted; the
+#           rebuild tools (#122): `rebuild_affinities` after the
+#           component's rows were deleted (untimed), `check_affinities` on
+#           the closed component.
 #
 # Built through real saves only (DD-006). Members first, partner last: a
 # component built member by member would recompute the whole group at
@@ -22,7 +25,7 @@
 # about 0.5 GiB of Python memory per closure on v0.7.0 code; n = 5,000
 # would be 12.5 M rows and about 12 GiB.
 #
-# Refs: DD-018 (#88), DD-020 (#107), DD-006 (#6), #111
+# Refs: DD-018 (#88), DD-020 (#107), DD-006 (#6), #111, #122
 # =============================================================================
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ import pytest
 from django.db import transaction
 
 from clade.affinity import Affinity
+from clade.rebuild import rebuild_affinities
 from tests.benchmarks._support import (
     CLOSURE_GRID,
     analyze_tables,
@@ -45,6 +49,7 @@ pytestmark = [pytest.mark.benchmark, pytest.mark.django_db]
 
 _VALUE = "z"
 _TABLES = (Affinity, BenchMember, BenchMemberAlt, BenchPartner)
+_MODELS = (BenchMember, BenchMemberAlt, BenchPartner)
 
 
 @dataclass(frozen=True)
@@ -93,6 +98,14 @@ _CLOSED_OPS = {
     "resave_member": (lambda c: (_member(c),), lambda m: m.save()),
     "leave_member": (lambda c: (_member(c), "other"), _set_zone),
     "delete_member": (lambda c: (_member(c),), lambda m: m.delete()),
+    "rebuild_affinities": (
+        lambda c: (Affinity.objects.all().delete(),),
+        lambda _: rebuild_affinities(_MODELS),
+    ),
+    "check_affinities": (
+        lambda c: (),
+        lambda: rebuild_affinities(_MODELS, check=True),
+    ),
 }
 
 
