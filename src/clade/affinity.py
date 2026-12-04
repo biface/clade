@@ -319,13 +319,15 @@ def _build_registry() -> tuple[
     Django model declaring ``affinity_rules`` without being a CladeNode
     subclass is not supported in v0.5.0.
     """
-    from clade._discovery import iter_concrete_subclasses
+    from clade._discovery import iter_installed_subclasses
     from clade.models import CladeNode
 
     source_registry: dict[type[Model], list[AffinityRule]] = {}
     target_registry: dict[type[Model], list[tuple[type[Model], AffinityRule]]] = {}
 
-    for model in iter_concrete_subclasses(CladeNode):
+    # Installed models only: a class declared under isolate_apps() may stay
+    # in CladeNode.__subclasses__() until it is garbage-collected (#122).
+    for model in iter_installed_subclasses(CladeNode):
         meta = model._meta  # type: ignore[reportAttributeAccessIssue]
         rules = getattr(meta, "affinity_rules", None)
         if not rules:
