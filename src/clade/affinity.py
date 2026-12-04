@@ -46,6 +46,12 @@
 # time zones) must share one (channel, value) group, since the closure
 # groups rows by that text (DD-018).
 #
+# Raw saves
+# ---------
+# A save sent with raw=True (loaddata, fixtures) writes no Affinity row: the
+# objects a row relates may not be loaded yet. rebuild_affinities() /
+# clade_rebuild restore the rows after a load (#122).
+#
 # Resync on save
 # --------------
 # A save resynchronises only the rules whose field changed, compared with
@@ -54,14 +60,15 @@
 # save() are repaired by the rebuild tools (#122), not by a resave.
 #
 # Refs: DD-004 (#4), DD-005 (#5, amended 2026-08 — allowlist), DD-020 (#107),
-#       #66, #109, #119, #120, #121, #128, #129
+#       #66, #109, #119, #120, #121, #122, #128, #129
 # =============================================================================
 
 from __future__ import annotations
 
 import datetime
+from collections.abc import Iterable
 from collections.abc import Set as AbstractSet
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey
@@ -649,10 +656,11 @@ def on_affinity_pre_save(sender, instance, using, update_fields=None, **kwargs) 
     synchronised), nor when ``update_fields`` names no rule field (an
     empty snapshot: nothing to synchronise). Otherwise one query reads
     the stored values of the rule fields being written. A row that
-    cannot be found leaves no snapshot.
+    cannot be found leaves no snapshot. A raw save (``loaddata``) takes
+    none either: ``on_affinity_save`` leaves it alone (#122).
     """
     instance.__dict__.pop(_SNAPSHOT, None)
-    if instance._state.adding:
+    if kwargs.get("raw") or instance._state.adding:
         return
     fields = _rule_fields(sender)
     if update_fields is not None:
@@ -710,10 +718,16 @@ def on_affinity_save(sender, instance, **kwargs) -> None:
     then again *after* — the union of both is exactly the set of groups
     whose derived pairs may now be stale (old value no longer connects
     through *instance*) or incomplete (new value may connect it to a
-    fresh chain). Each affected group is wiped and recomputed fresh
-    (see ``_reclose_channel_values``).
+    fresh chain). Each affected group is brought in line with its direct
+    rows (see ``_reclose_channel_values``).
+
+    A raw save (``loaddata``, fixtures) writes no Affinity row: the
+    objects it relates may not be loaded yet. ``rebuild_affinities()``
+    restores the rows after a load (#122).
     """
     snapshot = instance.__dict__.pop(_SNAPSHOT, None)
+    if kwargs.get("raw"):
+        return
     source_rules = list(_source_registry.get(sender, []))
     # A symmetric self rule's target side is written by its source branch (#109).
     target_rules = [
@@ -854,6 +868,17 @@ def _consented_pivot_content_type_ids(channel: str) -> set[int]:
 _Endpoint = tuple[int, int]
 _Pair = tuple[_Endpoint, _Endpoint]
 
+# The columns of a row the closure reads, in the order _group_difference()
+# expects them.
+_ROW_COLUMNS = (
+    "pk",
+    "content_type_a_id",
+    "object_id_a",
+    "content_type_b_id",
+    "object_id_b",
+    "is_derived",
+)
+
 
 def _closure_pairs(
     direct: AbstractSet[_Pair], pivot_content_type_ids: AbstractSet[int]
@@ -904,27 +929,24 @@ def _closure_pairs(
     return justified - direct
 
 
-def _close_one_value(channel: str, value: str, pivot_content_type_ids: set[int]) -> int:
-    """Bring the derived rows of one ``(channel, value)`` group in line
-    with its direct rows, and return the number of rows inserted.
+class _GroupDifference(NamedTuple):
+    """What it takes to bring one group's derived rows in line."""
 
-    One read of the group as tuples (served by the ``(channel, value)``
-    index, #118). The justified pairs are computed from the direct rows
-    only (``_closure_pairs``); derived rows outside them are deleted — by
-    primary key in ``in_chunks()`` lists, or with one ``DELETE`` on the
-    group when none survives — and missing pairs are inserted. A
-    justified derived row is left untouched. Idempotent: a closed group
-    writes nothing (#92 acceptance).
+    unjustified: list[int]  # primary keys of derived rows to delete
+    missing: set[_Pair]  # derived pairs to insert
+    survivors: bool  # whether a derived row of the group stays
+
+
+def _group_difference(
+    rows: Iterable[tuple], pivot_content_type_ids: AbstractSet[int]
+) -> _GroupDifference:
+    """Compare one ``(channel, value)`` group's rows with its closure.
+
+    *rows* are ``(pk, content_type_a_id, object_id_a, content_type_b_id,
+    object_id_b, is_derived)`` tuples. The justified pairs are computed
+    from the direct rows only (``_closure_pairs``). Pure: no query. Shared
+    by ``_close_one_value()`` and ``rebuild_affinities()`` (#122).
     """
-    using = router.db_for_write(Affinity)
-    rows = Affinity.objects.filter(channel=channel, value=value).values_list(
-        "pk",
-        "content_type_a_id",
-        "object_id_a",
-        "content_type_b_id",
-        "object_id_b",
-        "is_derived",
-    )
     direct: set[_Pair] = set()
     derived: dict[_Pair, list[int]] = {}
     for pk, ct_a_id, obj_a, ct_b_id, obj_b, is_derived in rows:
@@ -938,35 +960,61 @@ def _close_one_value(channel: str, value: str, pivot_content_type_ids: set[int])
             direct.add(pair)
 
     justified = _closure_pairs(direct, pivot_content_type_ids)
-
     unjustified = [
         pk for pair, pks in derived.items() if pair not in justified for pk in pks
     ]
-    if unjustified:
-        if justified.isdisjoint(derived):
+    return _GroupDifference(
+        unjustified=unjustified,
+        missing=justified.difference(derived),
+        survivors=not justified.isdisjoint(derived),
+    )
+
+
+def _derived_rows(channel: str, value: str, pairs: Iterable[_Pair]) -> list[Affinity]:
+    """Unsaved derived rows of one group, in sorted orientation."""
+    return [
+        Affinity(
+            content_type_a_id=ct_a_id,
+            object_id_a=obj_a,
+            content_type_b_id=ct_b_id,
+            object_id_b=obj_b,
+            channel=channel,
+            value=value,
+            is_derived=True,
+        )
+        for (ct_a_id, obj_a), (ct_b_id, obj_b) in pairs
+    ]
+
+
+def _close_one_value(channel: str, value: str, pivot_content_type_ids: set[int]) -> int:
+    """Bring the derived rows of one ``(channel, value)`` group in line
+    with its direct rows, and return the number of rows inserted.
+
+    One read of the group as tuples (served by the ``(channel, value)``
+    index, #118). The justified pairs are computed from the direct rows
+    only (``_group_difference``); derived rows outside them are deleted —
+    by primary key in ``in_chunks()`` lists, or with one ``DELETE`` on
+    the group when none survives — and missing pairs are inserted. A
+    justified derived row is left untouched. Idempotent: a closed group
+    writes nothing (#92 acceptance).
+    """
+    using = router.db_for_write(Affinity)
+    rows = Affinity.objects.filter(channel=channel, value=value).values_list(
+        *_ROW_COLUMNS
+    )
+    difference = _group_difference(rows, pivot_content_type_ids)
+
+    if difference.unjustified:
+        if not difference.survivors:
             Affinity.objects.filter(
                 channel=channel, value=value, is_derived=True
             ).delete()
         else:
-            for chunk in in_chunks(unjustified, using):
+            for chunk in in_chunks(difference.unjustified, using):
                 Affinity.objects.filter(pk__in=chunk).delete()
 
-    missing = justified.difference(derived)
-    _bulk_create_affinities(
-        [
-            Affinity(
-                content_type_a_id=ct_a_id,
-                object_id_a=obj_a,
-                content_type_b_id=ct_b_id,
-                object_id_b=obj_b,
-                channel=channel,
-                value=value,
-                is_derived=True,
-            )
-            for (ct_a_id, obj_a), (ct_b_id, obj_b) in missing
-        ]
-    )
-    return len(missing)
+    _bulk_create_affinities(_derived_rows(channel, value, difference.missing))
+    return len(difference.missing)
 
 
 def _values_for_instances(instances, channel: str) -> set[str]:

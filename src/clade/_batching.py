@@ -19,7 +19,16 @@
 # as subqueries, which carry no literal list at all (see
 # affinities_of_grouped()).
 #
-# Refs: DD-005 (#5), DD-014 (#41), DD-019 (#100), DD-020 (#107), #110, #128
+# One exception, for bulk_update() only (#122): Django writes it as
+# SET f = CASE WHEN pk = ... THEN ... END with one branch per row, and
+# every updated row walks those branches, so a statement costs rows x
+# branches. The backend limits bound the size of a statement, not that
+# cost — PostgreSQL sets none, and one statement for every row grows
+# quadratically. update_batch_size() therefore also stops at
+# UPDATE_BATCH_LIMIT rows.
+#
+# Refs: DD-005 (#5), DD-014 (#41), DD-019 (#100), DD-020 (#107), #110, #122,
+#       #128
 # =============================================================================
 
 from __future__ import annotations
@@ -44,6 +53,10 @@ _ROW_DELIMITERS = 3  # "(", ")" and the comma between rows
 _STATEMENT_OVERHEAD = 4096
 
 _PACKET_CACHE_ATTRIBUTE = "_clade_max_allowed_packet"
+
+#: Rows per bulk_update() statement, at most: bounds the cost of Django's
+#: CASE (rows x branches), which no backend limit bounds (#122).
+UPDATE_BATCH_LIMIT = 1000
 
 
 def max_allowed_packet(using: str = DEFAULT_DB_ALIAS) -> int | None:
@@ -131,3 +144,25 @@ def in_chunks(values: Sequence[T], using: str = DEFAULT_DB_ALIAS) -> Iterator[li
         size = min(size, capacity)
     for start in range(0, len(values), size):
         yield values[start : start + size]
+
+
+def update_batch_size(
+    model: type[models.Model],
+    fields: Sequence[Any],
+    objs: Sequence[Any],
+    using: str = DEFAULT_DB_ALIAS,
+) -> int:
+    """Rows per ``bulk_update()`` statement for *fields* of *objs* (#122).
+
+    The smallest of Django's own limit for ``bulk_update()`` (two
+    primary-key parameters per row plus the fields, as Django counts
+    them), on MySQL/MariaDB the rows the server's packet can carry, and
+    ``UPDATE_BATCH_LIMIT``. Pass it as ``batch_size``.
+    """
+    meta = model._meta  # type: ignore[reportAttributeAccessIssue]
+    counted = [meta.pk, meta.pk, *fields]
+    size = max(connections[using].ops.bulk_batch_size(counted, objs), 1)
+    capacity = _packet_capacity(using, row_size_bound(counted))
+    if capacity is not None:
+        size = min(size, capacity)
+    return min(size, UPDATE_BATCH_LIMIT)

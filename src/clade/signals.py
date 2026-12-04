@@ -30,6 +30,11 @@
 # The path field is resolved by get_path_field(), never written "path" by
 # hand: a CladeNode subclass may rename it (DD-020, #116).
 #
+# A save sent with raw=True (loaddata, fixtures) is left alone: the row is
+# stored as the fixture describes it, path included, and the parent may
+# not be loaded yet. clade_rebuild restores consistency after a load
+# (#122).
+#
 # Signals are connected in CladeConfig.ready() (clade/apps.py).
 # Using sender-specific connections via dispatch_uid prevents duplicate
 # handler registration when the app is reloaded (e.g. in tests).
@@ -38,7 +43,7 @@
 # field's index on every backend (#125).
 #
 # Refs: DD-013 (#40), DD-014 (#41), DD-020 (#107), #44, #113, #114, #116,
-#       #125, #126
+#       #122, #125, #126
 # =============================================================================
 
 from __future__ import annotations
@@ -232,7 +237,12 @@ def on_cladenode_save(sender, instance, created, **kwargs) -> None:
 
     Uses ``QuerySet.update()`` to avoid re-triggering ``post_save``
     and to update the database without loading the full instance.
+
+    Does nothing for a raw save (``loaddata``): the fixture's path is kept
+    as stored (#122).
     """
+    if kwargs.get("raw"):
+        return
     field = get_path_field(sender)
     name: str = field.name  # type: ignore[assignment]
     old_path = getattr(instance, name)
