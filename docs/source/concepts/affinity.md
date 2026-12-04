@@ -190,7 +190,7 @@ Derived pairs live in the same `Affinity` table as direct ones — there's no
 separate model, and `affinities()`/`affinities_grouped()` return both
 together by default. They're kept correct automatically as data changes:
 deleting a bridging instance drops derived pairs that depended on it
-(recreating any that are still reachable through a different consenting
+(keeping any that are still reachable through a different consenting
 model), and changing a value away from what a chain shared does the same.
 
 ## Reading Affinity when the partner model isn't fixed

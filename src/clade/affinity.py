@@ -54,7 +54,7 @@
 # save() are repaired by the rebuild tools (#122), not by a resave.
 #
 # Refs: DD-004 (#4), DD-005 (#5, amended 2026-08 — allowlist), DD-020 (#107),
-#       #66, #109, #119, #120, #128, #129
+#       #66, #109, #119, #120, #121, #128, #129
 # =============================================================================
 
 from __future__ import annotations
@@ -72,7 +72,7 @@ from django.db.backends.utils import format_number
 from django.db.models import Q
 from django.utils import timezone
 
-from clade._batching import insert_batch_size
+from clade._batching import in_chunks, insert_batch_size
 
 if TYPE_CHECKING:
     from django.db.models import Field, Model, QuerySet
@@ -254,7 +254,7 @@ class Affinity(models.Model):
                 fields=["content_type_b", "object_id_b", "channel", "value"],
                 name="clade_affin_side_b_idx",
             ),
-            # The closure reads, wipes and lists one (channel, value) group
+            # The closure reads, clears and lists one (channel, value) group
             # at a time (DD-018); the side indexes start with a content type
             # and cannot serve it (DD-020, #118).
             models.Index(
@@ -796,14 +796,23 @@ def on_affinity_delete(sender, instance, **kwargs) -> None:
 #     (post_save/post_delete hooks calling this after the existing
 #     DD-005 direct-row resync) is a separate concern (#93).
 #
-# Algorithm: a fixed-point self-join over already-materialised Affinity
-# rows (direct and derived alike) sharing (channel, value) through a
-# common side — repeatedly infer a new pair for every two edges meeting
-# at a shared node, until a pass adds nothing (DD-018: "the same shape
-# as Floyd-Warshall over a finite, bounded set"). Never re-walks
+# Algorithm (#121): union-find over the consented pivots of one
+# (channel, value) group, computed from its direct rows only. Pivots
+# joined by a direct row form one component C; M(C) is C plus every
+# direct neighbour of its pivots; every pair of M(C) not already direct
+# is a justified derived pair. This is exactly what the fixed point of
+# v0.6.0/v0.7.0 produced (DD-018): v-w was inferred when a path
+# v - p1 - ... - pk - w had only pivots inside, and those pivots form
+# one component whose M(C) holds v and w. A non-pivot node shared by two
+# components belongs to both and does not join them. Never re-walks
 # AffinityRule or compares field names on the pivot — correctness with
 # respect to DD-004's "same shared value" requirement falls out of row
 # equality on (channel, value), by construction.
+#
+# The result is applied as a difference: missing derived rows inserted,
+# unjustified ones deleted, justified ones left untouched (they keep
+# their primary keys). The rows always follow the state of the objects,
+# whatever the derived rows held before.
 #
 # Restricted to channels with at least one genuine declared-rule
 # junction (a model touched by more than one distinct AffinityRule
@@ -839,115 +848,125 @@ def _consented_pivot_content_type_ids(channel: str) -> set[int]:
     }
 
 
-def _row_endpoints(row: Affinity) -> tuple[tuple[int, int], tuple[int, int]]:
-    """Return the two ``(content_type_id, object_id)`` endpoints of *row*.
+# One endpoint of a row, ``(content_type_id, object_id)``, and an
+# unordered pair of endpoints stored in sorted order — the orientation a
+# derived row is written in.
+_Endpoint = tuple[int, int]
+_Pair = tuple[_Endpoint, _Endpoint]
 
-    The ``content_type_*_id`` shadow attributes are created by Django's
-    metaclass and invisible to django-stubs, which also types the PK-typed
-    attributes (``object_id_a``/``object_id_b``) as their field class
-    rather than the plain ``int`` they hold at runtime: hence the ignores
-    and the ``cast(int, ...)``.
+
+def _closure_pairs(
+    direct: AbstractSet[_Pair], pivot_content_type_ids: AbstractSet[int]
+) -> set[_Pair]:
+    """Return the derived pairs justified by the *direct* pairs of a group.
+
+    Pivots (endpoints whose content type is in *pivot_content_type_ids*)
+    joined by a direct pair are united into components (union-find). For
+    each component, its pivots and their direct neighbours form one
+    clique; the pairs of those cliques that are not already *direct* are
+    the result. Pure: no query.
+
+    *direct* holds pairs in sorted order; so does the result.
     """
-    ct_a_id = row.content_type_a_id  # type: ignore[reportAttributeAccessIssue]
-    ct_b_id = row.content_type_b_id  # type: ignore[reportAttributeAccessIssue]
-    return (
-        (ct_a_id, cast(int, row.object_id_a)),
-        (ct_b_id, cast(int, row.object_id_b)),
-    )
+    parent: dict[_Endpoint, _Endpoint] = {}
 
+    def find(node: _Endpoint) -> _Endpoint:
+        root = node
+        while parent[root] != root:
+            root = parent[root]
+        while parent[node] != root:  # path compression
+            parent[node], node = root, parent[node]
+        return root
 
-def _close_edge_set(
-    edges: set[frozenset[tuple[int, int]]],
-    pivot_content_type_ids: set[int],
-) -> set[frozenset[tuple[int, int]]]:
-    """Return the transitive closure of *edges* (undirected simple graph),
-    joining only through nodes whose model is a consented pivot.
+    for a, b in direct:
+        for node in (a, b):
+            if node[0] in pivot_content_type_ids:
+                parent.setdefault(node, node)
+    for a, b in direct:
+        if a in parent and b in parent:
+            root_a, root_b = find(a), find(b)
+            if root_a != root_b:
+                parent[root_a] = root_b
 
-    Repeated "join through a common side": if ``u-v`` and ``u-w`` are
-    both edges and ``u``'s model is in *pivot_content_type_ids*
-    (``v != w``), ``v-w`` is inferred. A node whose model is *not* a
-    consented pivot can be the endpoint of as many edges as it likes
-    without ever acting as a hinge — this is what keeps ordinary DD-005
-    fan-out (one node matching several partners under a single rule)
-    from being mistaken for a declared-rule chain.
+    members: dict[_Endpoint, set[_Endpoint]] = {}
+    for a, b in direct:
+        if a in parent:
+            members.setdefault(find(a), set()).update((a, b))
+        if b in parent:
+            members.setdefault(find(b), set()).update((a, b))
 
-    Iterates to a fixed point — each connected component converges to
-    a complete graph over its consented-pivot-reachable nodes (DD-018:
-    "a ring of shared=True edges simply closes into one clique"). No
-    depth limit, bounded by component size only, per DD-018
-    §Invalidation.
-    """
-    closed = set(edges)
-    adjacency: dict[tuple[int, int], set[tuple[int, int]]] = {}
-    for edge in closed:
-        u, v = tuple(edge)
-        adjacency.setdefault(u, set()).add(v)
-        adjacency.setdefault(v, set()).add(u)
-
-    changed = True
-    while changed:
-        changed = False
-        newly_found: set[frozenset[tuple[int, int]]] = set()
-        for node, neighbors in adjacency.items():
-            if node[0] not in pivot_content_type_ids:
-                continue
-            neighbor_list = list(neighbors)
-            for i, v in enumerate(neighbor_list):
-                for w in neighbor_list[i + 1 :]:
-                    if v == w:
-                        continue
-                    pair = frozenset((v, w))
-                    if pair not in closed:
-                        newly_found.add(pair)
-        if newly_found:
-            changed = True
-            closed |= newly_found
-            for pair in newly_found:
-                u, v = tuple(pair)
-                adjacency.setdefault(u, set()).add(v)
-                adjacency.setdefault(v, set()).add(u)
-    return closed
+    justified: set[_Pair] = set()
+    for component in members.values():
+        ordered = sorted(component)
+        for i, u in enumerate(ordered):
+            for w in ordered[i + 1 :]:
+                justified.add((u, w))
+    return justified - direct
 
 
 def _close_one_value(channel: str, value: str, pivot_content_type_ids: set[int]) -> int:
-    """Close the (channel, value) group — one independent closure problem.
+    """Bring the derived rows of one ``(channel, value)`` group in line
+    with its direct rows, and return the number of rows inserted.
 
-    Reads every existing row (direct + derived) for this exact
-    ``(channel, value)`` pair, computes the transitive closure in
-    memory (restricted to *pivot_content_type_ids*), and inserts one
-    ``Affinity(..., is_derived=True)`` row per pair the closure adds
-    that wasn't already present. Idempotent: a group with no new
-    implied pair creates nothing (#92 acceptance: rerunning on an
-    already-closed set is a no-op).
+    One read of the group as tuples (served by the ``(channel, value)``
+    index, #118). The justified pairs are computed from the direct rows
+    only (``_closure_pairs``); derived rows outside them are deleted — by
+    primary key in ``in_chunks()`` lists, or with one ``DELETE`` on the
+    group when none survives — and missing pairs are inserted. A
+    justified derived row is left untouched. Idempotent: a closed group
+    writes nothing (#92 acceptance).
     """
-    rows = list(Affinity.objects.filter(channel=channel, value=value))
-    existing: set[frozenset[tuple[int, int]]] = set()
-    for row in rows:
-        a, b = _row_endpoints(row)
-        if a != b:  # defensive: self-loops are not expected to exist
-            existing.add(frozenset((a, b)))
+    using = router.db_for_write(Affinity)
+    rows = Affinity.objects.filter(channel=channel, value=value).values_list(
+        "pk",
+        "content_type_a_id",
+        "object_id_a",
+        "content_type_b_id",
+        "object_id_b",
+        "is_derived",
+    )
+    direct: set[_Pair] = set()
+    derived: dict[_Pair, list[int]] = {}
+    for pk, ct_a_id, obj_a, ct_b_id, obj_b, is_derived in rows:
+        a, b = (ct_a_id, obj_a), (ct_b_id, obj_b)
+        if a == b:  # defensive: self-loops are not expected to exist
+            continue
+        pair = (a, b) if a < b else (b, a)
+        if is_derived:
+            derived.setdefault(pair, []).append(pk)
+        else:
+            direct.add(pair)
 
-    closed = _close_edge_set(existing, pivot_content_type_ids)
-    new_pairs = closed - existing
-    if not new_pairs:
-        return 0
+    justified = _closure_pairs(direct, pivot_content_type_ids)
 
-    to_create = []
-    for pair in new_pairs:
-        (ct_a_id, obj_a), (ct_b_id, obj_b) = sorted(pair)
-        to_create.append(
+    unjustified = [
+        pk for pair, pks in derived.items() if pair not in justified for pk in pks
+    ]
+    if unjustified:
+        if justified.isdisjoint(derived):
+            Affinity.objects.filter(
+                channel=channel, value=value, is_derived=True
+            ).delete()
+        else:
+            for chunk in in_chunks(unjustified, using):
+                Affinity.objects.filter(pk__in=chunk).delete()
+
+    missing = justified.difference(derived)
+    _bulk_create_affinities(
+        [
             Affinity(
-                content_type_a=ContentType.objects.get_for_id(ct_a_id),
+                content_type_a_id=ct_a_id,
                 object_id_a=obj_a,
-                content_type_b=ContentType.objects.get_for_id(ct_b_id),
+                content_type_b_id=ct_b_id,
                 object_id_b=obj_b,
                 channel=channel,
                 value=value,
                 is_derived=True,
             )
-        )
-    _bulk_create_affinities(to_create)
-    return len(to_create)
+            for (ct_a_id, obj_a), (ct_b_id, obj_b) in missing
+        ]
+    )
+    return len(missing)
 
 
 def _values_for_instances(instances, channel: str) -> set[str]:
@@ -971,11 +990,11 @@ def _values_for_instances(instances, channel: str) -> set[str]:
 # Extends on_affinity_save/on_affinity_delete above — no new signal
 # connections. Both invalidation triggers named in DD-018 (deleting a
 # bridging node, changing a pivot's value away from the shared value)
-# reduce to the same operation: wipe every derived row in the affected
-# (channel, value) group(s) and recompute the closure fresh from
-# whatever direct (and, for save, still-valid derived) rows remain —
-# the same delete-then-recreate philosophy DD-005 already applies to
-# direct rows, extended here to derived ones.
+# reduce to the same operation: bring every affected (channel, value)
+# group's derived rows in line with the direct rows that remain,
+# inserting what is missing and deleting what is no longer justified
+# (#121; v0.6.0 and v0.7.0 wiped the group's derived rows and
+# recreated them).
 #
 # _shared_channels_for()          Which of *model*'s channels can ever
 #                                  need this (one lookup in the table
@@ -983,7 +1002,7 @@ def _values_for_instances(instances, channel: str) -> set[str]:
 # _instance_values_by_channel()   channel -> {value, ...} snapshot for
 #                                  one instance, at a point in time.
 # _merge_channel_values()         Union several such snapshots.
-# _reclose_channel_values()       Wipe + recompute for each (channel,
+# _reclose_channel_values()       Apply the closure to each (channel,
 #                                  value) pair in a snapshot.
 # =============================================================================
 
@@ -1034,25 +1053,22 @@ def _merge_channel_values(
 
 
 def _reclose_channel_values(pairs: dict[str, set[str]]) -> None:
-    """Wipe every derived row in each ``(channel, value)`` group in
-    *pairs*, then recompute that group's closure fresh.
+    """Bring the derived rows of each ``(channel, value)`` group in
+    *pairs* in line with its direct rows (``_close_one_value``).
 
     No dependency tracking exists between a derived row and the pivot
-    that justified it, so a full wipe-and-recompute per affected group
-    is the only way to guarantee correctness after a topology change —
-    both DD-018 invalidation triggers (bridging-node deletion, pivot
-    value change) reduce to exactly this. Each ``(channel, value)`` is
-    an independent closure problem (DD-004: transitivity only holds on
-    a directly shared value), so groups never interact with each other.
+    that justified it, so each affected group is recomputed from its
+    direct rows — both DD-018 invalidation triggers (bridging-node
+    deletion, pivot value change) reduce to exactly this. Only the
+    difference is written (#121). Each ``(channel, value)`` is an
+    independent closure problem (DD-004: transitivity only holds on a
+    directly shared value), so groups never interact with each other.
     """
     for channel, values in pairs.items():
         pivot_content_type_ids = _consented_pivot_content_type_ids(channel)
         if not pivot_content_type_ids:
             continue
         for value in values:
-            Affinity.objects.filter(
-                channel=channel, value=value, is_derived=True
-            ).delete()
             _close_one_value(channel, value, pivot_content_type_ids)
 
 
@@ -1073,9 +1089,10 @@ def _recompute_shared_closure(channel: str, seed_instances=None) -> int:
     the mode used here for direct, isolated testing; #93 wires the
     scoped mode into the post_save/post_delete invalidation path.
 
-    Returns the number of new derived rows created (0 if the channel
-    has no consented pivot, no seed value groups were found, or the
-    closure was already complete).
+    Each group is brought in line with its direct rows, unjustified
+    derived rows included (#121). Returns the number of new derived rows
+    created (0 if the channel has no consented pivot, no seed value
+    groups were found, or the closure was already complete).
     """
     pivot_content_type_ids = _consented_pivot_content_type_ids(channel)
     if not pivot_content_type_ids:
