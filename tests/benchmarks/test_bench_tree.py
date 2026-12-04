@@ -24,14 +24,18 @@
 # operators (ancestors, descendants, cousins) and two writes (the index's
 # cost) run again, reported as "<op>_gist", after AddPathGistIndex is applied
 # to the benchmark table inside the test transaction, which rolls it back.
-# The rows without the index stay comparable with the baseline run.
+#
+# Order (#132): the table is compacted once built, then the reads are
+# measured, each GiST variant right after its operation, then the writes,
+# those rewriting the whole table last: every rolled-back round leaves a
+# dead version of each row it wrote, which later scans would read.
 #
 # Rebuild tools (#122): `rebuild_paths` rewrites every path after they were
 # emptied (untimed, in `prepare`); `check_paths` audits the consistent tree.
 # Neither exists in the baseline run: measured from the final run on.
 #
 # Refs: DD-020 (#107), DD-006 (#6), DD-013 (#40), DD-014 (#41), DD-016,
-#       #111, #117, #122
+#       #111, #117, #122, #132
 # =============================================================================
 
 from __future__ import annotations
@@ -52,6 +56,7 @@ from tests.benchmarks._support import (
     CHAIN_GRID,
     GRID,
     analyze_tables,
+    compact_tables,
     depth_of,
     empty_tables,
     measure,
@@ -148,7 +153,7 @@ def bench_tree(request, django_db_setup, django_db_blocker):
                 f"instead of {expected} (truncated by the engine)"
             )
         assert BenchNode.objects.count() == n
-        analyze_tables(BenchNode)
+        compact_tables(BenchNode)
 
     yield built
 
@@ -230,20 +235,42 @@ _OPS = {
 }
 
 
-@pytest.mark.parametrize("op", list(_OPS))
-def test_tree_operation(benchmark, bench_tree, op):
-    prepare, action = _OPS[op]
-    measure(
-        benchmark,
-        op=op,
-        shape=bench_tree.shape,
-        n=bench_tree.n,
-        prepare=lambda: prepare(bench_tree),
-        action=action,
-    )
+#: Measurement order for each tree (#132): reads on the compacted table,
+#: then writes, the whole-table rewrites last; a GiST variant right after
+#: its operation.
+_ORDER = [
+    "ancestors",
+    "ancestors_gist",
+    "descendants",
+    "descendants_gist",
+    "siblings",
+    "root",
+    "is_leaf",
+    "piblings",
+    "niblings",
+    "cousins",
+    "cousins_gist",
+    "check_paths",
+    "create_leaf",
+    "create_leaf_gist",
+    "reparent_leaf",
+    "reparent_subtree",
+    "reparent_subtree_gist",
+    "adopt_delete_root",
+    "rebuild_paths",
+]
 
-
-_GIST_OPS = ["ancestors", "descendants", "cousins", "reparent_subtree", "create_leaf"]
+_WRITES = frozenset(
+    {
+        "create_leaf",
+        "create_leaf_gist",
+        "reparent_leaf",
+        "reparent_subtree",
+        "reparent_subtree_gist",
+        "adopt_delete_root",
+        "rebuild_paths",
+    }
+)
 
 
 def _add_gist_index() -> None:
@@ -256,16 +283,17 @@ def _add_gist_index() -> None:
     analyze_tables(BenchNode)
 
 
-@pytest.mark.skipif(
-    connection.vendor != "postgresql", reason="GiST index: PostgreSQL only (#117)"
-)
-@pytest.mark.parametrize("op", _GIST_OPS)
-def test_tree_operation_gist(benchmark, bench_tree, op):
-    _add_gist_index()
-    prepare, action = _OPS[op]
+@pytest.mark.parametrize("op", _ORDER)
+def test_tree_operation(benchmark, bench_tree, op):
+    name = op.removesuffix("_gist")
+    if name != op:
+        if connection.vendor != "postgresql":
+            pytest.skip("GiST index: PostgreSQL only (#117)")
+        _add_gist_index()
+    prepare, action = _OPS[name]
     measure(
         benchmark,
-        op=f"{op}_gist",
+        op=op,
         shape=bench_tree.shape,
         n=bench_tree.n,
         prepare=lambda: prepare(bench_tree),

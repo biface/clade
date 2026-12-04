@@ -2,8 +2,11 @@
 # tests/benchmarks/_support.py — Shared machinery of the benchmark suite.
 #
 # Grids        N in geometric progression (ratio sqrt(10)), per DD-020.
-# Tables       empty_tables() / analyze_tables(): each module owns its
-#              tables, built once per parameter and emptied afterwards.
+# Tables       empty_tables() / compact_tables() / analyze_tables(): each
+#              module owns its tables, built once per parameter, compacted,
+#              and emptied afterwards. Each module measures its reads
+#              first, then its writes, those rewriting the whole table
+#              last (#132).
 # Measurement  measure(): one untimed run (warm-up and query count), then
 #              pytest-benchmark rounds, each inside its own savepoint.
 #
@@ -38,13 +41,12 @@ from django.db import connection, transaction
 #: points measured well above the fixed costs.
 GRID = (100, 316, 1_000, 3_162, 10_000, 31_623, 100_000)
 
-#: Chain depths. Depth is capped by the path field on every engine
-#: (measured 2026-11-30: about 88 levels on MariaDB with the default
-#: VARCHAR(255), about 810 on PostgreSQL where the B-tree index on ltree
-#: refuses rows over 2,704 bytes). A depth the engine refuses is skipped.
-#: The grid starts at 3 so that PostgreSQL's reachable range, 3 to 316,
-#: spans the two decades a growth class needs (#112); upwards the engines
-#: refuse, not the suite.
+#: Chain depths. Depth is capped by the path field: since #116, clade
+#: refuses a path longer than its max_length (255 by default) on every
+#: engine, before the engine itself would (PostgreSQL's B-tree index on the
+#: path, MariaDB's VARCHAR). With the default field the chain reaches 32
+#: and stops before 100; the deeper points are skipped, so the chain no
+#: longer spans the two decades a growth class needs (#112).
 CHAIN_GRID = (3, 10, 32, 100, 316, 1_000)
 
 #: Closure component sizes. n(n-1)/2 derived rows: at 1,000, 500,500 rows
@@ -96,6 +98,26 @@ def empty_tables(*models) -> None:
     tables = [model._meta.db_table for model in models]
     statements = connection.ops.sql_flush(no_style(), tables, reset_sequences=True)
     connection.ops.execute_sql_flush(statements)
+
+
+def compact_tables(*models) -> None:
+    """Give a freshly built fixture the layout of a table without history.
+
+    PostgreSQL: ``VACUUM FULL ANALYZE`` rewrites the table and its indexes
+    without the dead row versions the build left (``save()`` inserts then
+    sets the path; ``rebuild_paths()`` rewrites every row), then refreshes
+    the statistics. ``VACUUM`` cannot run inside a transaction: call it
+    from the module fixture, outside the test transaction. Elsewhere, the
+    statistics only (``analyze_tables()``): InnoDB purges old row versions
+    itself and SQLite keeps none (#132).
+    """
+    if connection.vendor != "postgresql":
+        analyze_tables(*models)
+        return
+    with connection.cursor() as cursor:
+        for model in models:
+            table = connection.ops.quote_name(model._meta.db_table)
+            cursor.execute(f"VACUUM FULL ANALYZE {table}")
 
 
 def analyze_tables(*models) -> None:

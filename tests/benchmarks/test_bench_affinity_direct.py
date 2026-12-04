@@ -17,7 +17,11 @@
 # deleted (untimed, in `prepare`), `check_affinities` on the consistent
 # group. Neither exists in the baseline run: measured from the final run on.
 #
-# Refs: DD-005 (#5), DD-020 (#107), DD-006 (#6), #111, #122
+# Order (#132): the tables are compacted once built; the audit (a read) is
+# measured first, then the writes, the rebuild (the whole group rewritten)
+# last.
+#
+# Refs: DD-005 (#5), DD-020 (#107), DD-006 (#6), #111, #122, #132
 # =============================================================================
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ from django.db import transaction
 
 from clade.affinity import Affinity
 from clade.rebuild import rebuild_affinities
-from tests.benchmarks._support import GRID, analyze_tables, empty_tables, measure
+from tests.benchmarks._support import GRID, compact_tables, empty_tables, measure
 from tests.models import BenchSource, BenchTarget
 
 pytestmark = [pytest.mark.benchmark, pytest.mark.django_db]
@@ -57,7 +61,7 @@ def direct_group(request, django_db_setup, django_db_blocker):
                 BenchTarget.objects.create(tag=_VALUE)
             member = BenchSource.objects.create(tag=_VALUE)
         assert Affinity.objects.count() == n
-        analyze_tables(*_TABLES)
+        compact_tables(*_TABLES)
 
     yield Group(n, member.pk, outsider.pk)
 
@@ -74,22 +78,27 @@ def _set_tag(source: BenchSource, tag: str | None) -> None:
     source.save()
 
 
+# In measurement order (#132).
 _OPS = {
-    "join": (lambda g: (_get(g.outsider), _VALUE), _set_tag),
-    "resave_unchanged": (lambda g: (_get(g.member),), lambda s: s.save()),
-    "leave": (lambda g: (_get(g.member), "other"), _set_tag),
-    "delete_member": (lambda g: (_get(g.member),), lambda s: s.delete()),
-    # Rebuild tools (#122): the group's rows deleted untimed, then rebuilt;
-    # the consistent group audited.
-    "rebuild_affinities": (
-        lambda g: (Affinity.objects.all().delete(),),
-        lambda _: rebuild_affinities(_MODELS),
-    ),
+    # Audit of the consistent group (#122).
     "check_affinities": (
         lambda g: (),
         lambda: rebuild_affinities(_MODELS, check=True),
     ),
+    "resave_unchanged": (lambda g: (_get(g.member),), lambda s: s.save()),
+    "join": (lambda g: (_get(g.outsider), _VALUE), _set_tag),
+    "leave": (lambda g: (_get(g.member), "other"), _set_tag),
+    "delete_member": (lambda g: (_get(g.member),), lambda s: s.delete()),
+    # The group's rows deleted untimed, then rebuilt (#122).
+    "rebuild_affinities": (
+        lambda g: (Affinity.objects.all().delete(),),
+        lambda _: rebuild_affinities(_MODELS),
+    ),
 }
+
+_WRITES = frozenset(
+    {"resave_unchanged", "join", "leave", "delete_member", "rebuild_affinities"}
+)
 
 
 @pytest.mark.parametrize("op", list(_OPS))

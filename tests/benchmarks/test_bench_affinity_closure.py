@@ -25,7 +25,11 @@
 # about 0.5 GiB of Python memory per closure on v0.7.0 code; n = 5,000
 # would be 12.5 M rows and about 12 GiB.
 #
-# Refs: DD-018 (#88), DD-020 (#107), DD-006 (#6), #111, #122
+# Order (#132): the tables are compacted once built; on the closed
+# component the audit (a read) is measured first, then the writes, the
+# rebuild (the whole component rewritten) last.
+#
+# Refs: DD-018 (#88), DD-020 (#107), DD-006 (#6), #111, #122, #132
 # =============================================================================
 
 from __future__ import annotations
@@ -39,7 +43,7 @@ from clade.affinity import Affinity
 from clade.rebuild import rebuild_affinities
 from tests.benchmarks._support import (
     CLOSURE_GRID,
-    analyze_tables,
+    compact_tables,
     empty_tables,
     measure,
 )
@@ -73,7 +77,7 @@ def component(request, django_db_setup, django_db_blocker):
                 partner.save()
         expected = n + n * (n - 1) // 2 if state == "closed" else 0
         assert Affinity.objects.count() == expected
-        analyze_tables(*_TABLES)
+        compact_tables(*_TABLES)
 
     yield Component(state, n, partner.pk, members[-1].pk)
 
@@ -94,7 +98,12 @@ def _member(c: Component) -> BenchMember:
     return BenchMember.objects.get(pk=c.member)
 
 
+# In measurement order (#132).
 _CLOSED_OPS = {
+    "check_affinities": (
+        lambda c: (),
+        lambda: rebuild_affinities(_MODELS, check=True),
+    ),
     "resave_member": (lambda c: (_member(c),), lambda m: m.save()),
     "leave_member": (lambda c: (_member(c), "other"), _set_zone),
     "delete_member": (lambda c: (_member(c),), lambda m: m.delete()),
@@ -102,11 +111,11 @@ _CLOSED_OPS = {
         lambda c: (Affinity.objects.all().delete(),),
         lambda _: rebuild_affinities(_MODELS),
     ),
-    "check_affinities": (
-        lambda c: (),
-        lambda: rebuild_affinities(_MODELS, check=True),
-    ),
 }
+
+_WRITES = frozenset(
+    {"resave_member", "leave_member", "delete_member", "rebuild_affinities"}
+)
 
 
 @pytest.mark.parametrize("component", _params("open"), indirect=True)
