@@ -25,8 +25,13 @@
 # built with the compile-time default enforces. The MariaDB failure is
 # reproduced with a group sized from the server's max_allowed_packet.
 #
+# Django 6.1 sizes a single-field SQLite batch at the whole variable limit
+# (5.2 used 500): an IN list may then fill the limit, and a statement that
+# carries other variables besides the list needs in_chunks(reserved=...)
+# to stay within it (#135).
+#
 # Refs: DD-005 (#5), DD-014 (#41), DD-019 (#100), DD-020 (#107), #110, #114,
-#       #122, #128
+#       #122, #128, #135
 # =============================================================================
 
 import contextlib
@@ -150,11 +155,33 @@ class TestInChunks:
 
     @requires_sqlite
     def test_sqlite_follows_django_single_field_batch(self):
+        """Chunks never exceed Django's single-field batch (#135).
+
+        A bound, not an equality: Django 5.2 sizes the batch at 500, below
+        the variable limit, and Django 6.1 at the whole limit, which
+        in_chunks() may then lower for the statement's other variables.
+        """
         values = list(range(1_200))
-        expected = connection.ops.bulk_batch_size(["pk"], values)
+        batch = connection.ops.bulk_batch_size(["pk"], values)
         chunks = list(in_chunks(values))
-        assert max(len(c) for c in chunks) == expected
-        assert len(chunks) == math.ceil(len(values) / expected)
+        size = len(chunks[0])
+        assert size <= batch
+        assert all(len(c) == size for c in chunks[:-1])
+        assert len(chunks) == math.ceil(len(values) / size)
+
+    @requires_sqlite
+    @requires_setlimit
+    def test_sqlite_leaves_room_for_reserved_variables(self):
+        """The other variables of the statement count against the limit.
+
+        ADOPT's field update sends ``SET parent_id = %s WHERE parent_id IN
+        (...)``: one variable besides the list (#135).
+        """
+        values = list(range(2 * DJANGO_SQLITE_VARIABLES))
+        with sqlite_variable_limit(DJANGO_SQLITE_VARIABLES):
+            chunks = list(in_chunks(values, reserved=1))
+        assert max(len(c) for c in chunks) <= DJANGO_SQLITE_VARIABLES - 1
+        assert [v for chunk in chunks for v in chunk] == values
 
     @pytest.mark.integration
     def test_postgresql_single_chunk(self):
