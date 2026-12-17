@@ -26,7 +26,7 @@
 #     class Department(CladeNode):
 #         parent = descent(on_delete=ADOPT)
 #
-# Refs: DD-014 (#41), DD-020 (#107), #43, #108, #114, #116, #128
+# Refs: DD-014 (#41), DD-020 (#107), #43, #108, #114, #116, #128, #135
 # =============================================================================
 
 from __future__ import annotations
@@ -80,14 +80,15 @@ class _RewritePlan:
         ``UPDATE`` with ``OR``, and sends a list of instances in chunks of
         ``GET_ITERATOR_CHUNK_SIZE`` keys. So: a ``QuerySet`` selecting the
         children by parent while all the parents sent to *target* in this
-        deletion fit one ``IN`` list (``in_chunks()``, #128); the list of
-        children past that, where Django's own chunks keep each statement
-        within the backend's limits.
+        deletion fit one ``IN`` list (``in_chunks()``, #128), with room for
+        the ``SET`` value of that ``UPDATE`` (#135); the list of children
+        past that, where Django's own chunks keep each statement within
+        the backend's limits.
         """
         sent = self.adopted_by.get(target, [])
         if sent is not None:
             merged = sent + parents
-            if len(list(in_chunks(merged, self.using))) <= 1:
+            if len(list(in_chunks(merged, self.using, reserved=1))) <= 1:
                 self.adopted_by[target] = merged
                 return self.model._default_manager.using(self.using).filter(
                     **{f"{field.attname}__in": parents}

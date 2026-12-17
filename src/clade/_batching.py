@@ -7,7 +7,10 @@
 #
 #   SQLite      Django's own limits: connection.ops.bulk_batch_size(), the
 #               value Django already uses to split bulk_create() and the
-#               deletion Collector's queries.
+#               deletion Collector's queries. For an IN list, also the
+#               variable limit (features.max_query_params) less the other
+#               variables of the statement: Django 6.1 sizes a single field
+#               at the whole limit, where 5.2 left room below it (#135).
 #   MariaDB     The server's max_allowed_packet (read once per connection)
 #               divided by an upper bound of the encoded size of one row or
 #               one value. Django sends a MySQL bulk_create() as a single
@@ -28,7 +31,7 @@
 # UPDATE_BATCH_LIMIT rows.
 #
 # Refs: DD-005 (#5), DD-014 (#41), DD-019 (#100), DD-020 (#107), #110, #122,
-#       #128
+#       #128, #135
 # =============================================================================
 
 from __future__ import annotations
@@ -127,18 +130,26 @@ def insert_batch_size(
     return size
 
 
-def in_chunks(values: Sequence[T], using: str = DEFAULT_DB_ALIAS) -> Iterator[list[T]]:
+def in_chunks(
+    values: Sequence[T], using: str = DEFAULT_DB_ALIAS, *, reserved: int = 0
+) -> Iterator[list[T]]:
     """Split *values* into lists small enough for one ``IN`` clause.
 
     Same limit as Django's deletion Collector on SQLite
-    (``bulk_batch_size`` for a single field); on MySQL/MariaDB, what the
-    packet can carry at 21 bytes per integer key. Yields nothing for an
-    empty sequence.
+    (``bulk_batch_size`` for a single field), and never more than the
+    backend's variable limit less *reserved*, the number of other
+    variables in the statement that carries the list (#135); on
+    MySQL/MariaDB, what the packet can carry at 21 bytes per integer key.
+    Yields nothing for an empty sequence.
     """
     values = list(values)
     if not values:
         return
-    size = max(connections[using].ops.bulk_batch_size(["pk"], values), 1)
+    connection = connections[using]
+    size = max(connection.ops.bulk_batch_size(["pk"], values), 1)
+    limit = connection.features.max_query_params
+    if limit is not None:
+        size = min(size, max(limit - reserved, 1))
     capacity = _packet_capacity(using, _NUMBER + _SEPARATOR)
     if capacity is not None:
         size = min(size, capacity)
