@@ -41,9 +41,10 @@
 #   features in the same way.
 #
 # The N=1000 cases carry the ``scale`` marker. A query count does not depend
-# on the Python version, so they run once, in the py312 environment (and in
-# the coverage pass); py310, py311 and py313 deselect them. The N=10 cases
-# run everywhere.
+# on the Python version, so they run once, in the py312 environment on the
+# long-support Django release (and in the coverage pass), like coverage
+# itself; py311, py313, py314 and the latest-Django environments deselect
+# them (#136). The N=10 cases run everywhere.
 #
 # The ContentType cache is cleared and warmed before every test: otherwise
 # the first ``get_for_model`` of a test costs one query, depending on test
@@ -61,7 +62,7 @@
 # queries per declared rule for Affinity; their writes are batched by
 # update_batch_size() and insert_batch_size().
 #
-# Refs: DD-020 (#107), #110, #113, #114, #115, #119, #121, #122, #128
+# Refs: DD-020 (#107), #110, #113, #114, #115, #119, #121, #122, #128, #136
 # =============================================================================
 
 import math
