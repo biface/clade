@@ -4,11 +4,12 @@
 #
 # Pipeline structure
 # ──────────────────
-#   check       Quality analysis (flake8, black, isort, basedpyright, bandit)
-#               every push + MR
+#   check       Quality analysis in one job (basedpyright, flake8, black,
+#               isort, bandit, docs) — every push + MR (#148)
 #   test        pytest matrix (Django 5.2 LTS × py311–314, latest Django ×
-#               py312–314) + migrations
-#               every push + MR, after check
+#               py312–314) + migrations, after check
+#               full matrix: MR, main, staging/*, version tags; pushes to
+#               working branches: test:py312 + test:py314-djlatest (#148)
 #   integrate   PostgreSQL + ltree and MariaDB backend validation
 #               version tags + scheduled pipelines
 #               benchmark:mariadb (#111): informative, never gating;
@@ -116,25 +117,35 @@ stages:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"'
     - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(rc\d+)?$/'
 
-# ─── Stage: check ─────────────────────────────────────────────────────────────
-# Runs on every push and MR. All five jobs run in parallel.
-# Tool names mirror the ndict-tools tox environment names exactly.
+# Full test matrix (#148): merge requests, pushes to main and staging/*,
+# version tags — every pipeline in which cover:py312 or build:package needs
+# the seven test jobs. Pushes to working branches run test:py312 and
+# test:py314-djlatest only; pre-push runs the whole matrix locally first.
+.rules_full_matrix:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(rc\d+)?$/'
+    - if: '$CI_PIPELINE_SOURCE == "push" && ($CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH =~ /^staging/)'
 
-.check_base:
+# ─── Stage: check ─────────────────────────────────────────────────────────────
+# Runs on every push and MR. One job runs every quality tool (#148): one
+# container and one tox setup instead of six. tox runs each environment
+# even after a failure and prints the result of each, so the summary still
+# names the failing tool. Tool names mirror the ndict-tools tox environment
+# names exactly.
+#
+# The docs environment (#86, formerly check:docs): sphinx-build -W, warnings
+# as errors. Verification gate only, no artifact: Read the Docs is the sole
+# publish target (DD-017); it answers the same question as RTD's own
+# fail_on_warning: true, but pre-merge instead of post-merge.
+
+check:quality:
   extends:
     - .tox_setup
     - .rules_on_push
   stage: check
-
-check:basedpyright:
-  extends: .check_base
   script:
-    - tox -e basedpyright
-
-check:flake8:
-  extends: .check_base
-  script:
-    - tox -e flake8
+    - tox -e basedpyright,flake8,black-check,isort-check,bandit,docs
   artifacts:
     name: "flake8-report-$CI_COMMIT_SHORT_SHA"
     when: always
@@ -142,34 +153,9 @@ check:flake8:
       - .tox/flake8/log/
     expire_in: 30 days
 
-check:black:
-  extends: .check_base
-  script:
-    - tox -e black-check
-
-check:isort:
-  extends: .check_base
-  script:
-    - tox -e isort-check
-
-check:bandit:
-  extends: .check_base
-  script:
-    - tox -e bandit
-
-# check:docs (#86) — sphinx-build -W via tox -e docs, warnings as errors.
-# Verification gate only, no artifact: Read the Docs is the sole publish
-# target (DD-017); docs/_build/html is produced locally for proofreading
-# and is gitignored. This job answers one question — is the doc still
-# valid for an RTD publish — the same way RTD's own fail_on_warning: true
-# does, but pre-merge instead of post-merge.
-check:docs:
-  extends: .check_base
-  script:
-    - tox -e docs
-
 # ─── Stage: test ──────────────────────────────────────────────────────────────
-# Runs on every push and MR, after the check stage has passed.
+# Runs after the check stage. test:py312 and test:py314-djlatest run on
+# every push and MR; the five others follow .rules_full_matrix (#148).
 # Each job targets a specific Python interpreter; Django 5.2 LTS is implicit
 # in the tox environment definition (pyproject.toml).
 #
@@ -188,18 +174,16 @@ check:docs:
   extends: .rules_on_push
   stage: test
   needs:
-    - check:basedpyright
-    - check:flake8
-    - check:black
-    - check:isort
-    - check:bandit
+    - check:quality
   before_script:
     - pip install --quiet uv
     - uv pip install --system tox tox-uv
 
 # Django 5.2 LTS — Python 3.11
 test:py311:
-  extends: .test_base
+  extends:
+    - .test_base
+    - .rules_full_matrix
   image: python:3.11
   script:
     - tox -e py311
@@ -213,14 +197,18 @@ test:py312:
 
 # Django 5.2 LTS — Python 3.13
 test:py313:
-  extends: .test_base
+  extends:
+    - .test_base
+    - .rules_full_matrix
   image: python:3.13
   script:
     - tox -e py313
 
 # Django 5.2 LTS — Python 3.14 (supported from Django 5.2.8 on)
 test:py314:
-  extends: .test_base
+  extends:
+    - .test_base
+    - .rules_full_matrix
   image: python:3.14
   script:
     - tox -e py314
@@ -229,13 +217,17 @@ test:py314:
 # does not support Python 3.11. Gating like the Django 5.2 jobs: Django 6.1
 # supports Python 3.14.
 test:py312-djlatest:
-  extends: .test_base
+  extends:
+    - .test_base
+    - .rules_full_matrix
   image: python:3.12
   script:
     - tox -e py312-djlatest
 
 test:py313-djlatest:
-  extends: .test_base
+  extends:
+    - .test_base
+    - .rules_full_matrix
   image: python:3.13
   script:
     - tox -e py313-djlatest
@@ -254,11 +246,7 @@ test:migrations:
   stage: test
   image: python:3.12
   needs:
-    - check:basedpyright
-    - check:flake8
-    - check:black
-    - check:isort
-    - check:bandit
+    - check:quality
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME =~ /^staging/'
   script:
@@ -287,11 +275,7 @@ integrate:postgresql:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
     - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(rc\d+)?$/'
   needs:
-    - check:basedpyright
-    - check:flake8
-    - check:black
-    - check:isort
-    - check:bandit
+    - check:quality
   services:
     - postgres:16-alpine
   variables:
@@ -340,11 +324,7 @@ integrate:postgresql:
   stage: integrate
   image: python:3.12
   needs:
-    - check:basedpyright
-    - check:flake8
-    - check:black
-    - check:isort
-    - check:bandit
+    - check:quality
   services:
     - name: mariadb:11.4
       alias: mariadb
@@ -454,11 +434,7 @@ build:package:
   stage: build
   image: python:3.12
   needs:
-    - check:basedpyright
-    - check:flake8
-    - check:black
-    - check:isort
-    - check:bandit
+    - check:quality
     - test:py311
     - test:py312
     - test:py313
