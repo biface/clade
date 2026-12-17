@@ -1,6 +1,6 @@
 <component name="ProjectRunConfigurationManager">
-  <configuration default="false" name="py310" type="ShConfigurationType" folderName="2 · Occasional use">
-    <option name="SCRIPT_TEXT" value="uvx --with tox-uv tox -e py310" />
+  <configuration default="false" name="py314-djlatest" type="ShConfigurationType" folderName="2 · Occasional use">
+    <option name="SCRIPT_TEXT" value="uvx --with tox-uv tox -e py314-djlatest" />
     <option name="INDEPENDENT_SCRIPT_PATH" value="true" />
     <option name="SCRIPT_PATH" value="" />
     <option name="SCRIPT_OPTIONS" value="" />

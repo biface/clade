@@ -4,7 +4,8 @@
 #
 # Toolchain: superset of ndict-tools (DD-009, amended 2026-05-13)
 #   Base:   flake8, black, isort, basedpyright, bandit, tox + tox-uv, pytest-cov
-#   Django: pytest-django, django~=5.2
+#   Django: pytest-django; tested on Django 5.2 LTS and the latest release
+#           (DQ-022, #136)
 #
 # Refs: DD-007 (SemVer), DD-008 (Django add-on), DD-009 (toolchain)
 # GitLab:
@@ -33,7 +34,7 @@ version         = "0.8.0"
 description     = "A Django module for managing hierarchical data models through a node tree, with kinship relationship queries and optional database-native optimisations."
 readme          = "README.md"
 license         = { file = "LICENSE.txt" }
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors         = [
     { name = "biface", email = "fek2qe8i3@mozmail.com" },
 ]
@@ -49,11 +50,11 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Framework :: Django",
     "Framework :: Django :: 5.2",
+    "Framework :: Django :: 6.1",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -90,25 +91,11 @@ dev = [
 ]
 
 # -----------------------------------------------------------------------------
-# uv — local project environment (.venv)
-# `uv sync` installs the project and its runtime dependencies only; the
-# toolchain runs through `uvx --with tox-uv tox`. The constraint keeps .venv
-# on the tested matrix (Django 5.2 LTS) while `dependencies` stays open
-# (django>=5.2); it applies to uv's resolution only, never to the published
-# metadata. To drop at v0.9.0, when the Django latest environments are
-# activated. uv.lock stays local (see .gitignore).
-# Refs: DD-009 (#9), #130
-# -----------------------------------------------------------------------------
-[tool.uv]
-constraint-dependencies = ["django~=5.2"]
-
-
-# -----------------------------------------------------------------------------
 # black — code formatting
-# Refs: DD-009
+# Refs: DD-009, #136
 # -----------------------------------------------------------------------------
 [tool.black]
-target-version = ["py310", "py311", "py312", "py313"]
+target-version = ["py311", "py312", "py313", "py314"]
 line-length    = 88
 
 
@@ -133,7 +120,7 @@ ensure_newline_before_comments = true
 # -----------------------------------------------------------------------------
 [tool.pyright]
 include               = ["src/clade"]
-pythonVersion         = "3.10"
+pythonVersion         = "3.11"
 typeCheckingMode      = "standard"  # strict incompatible with django-stubs partial typing
 reportMissingImports  = true
 reportMissingTypeStubs = false
@@ -173,7 +160,7 @@ addopts                = [
 markers = [
     "django_db: marks tests requiring database access (deselect with '-m not django_db')",
     "integration: marks tests requiring a real database engine — PostgreSQL (DD-011) or MariaDB (CI only, DD-019)",
-    "scale: N=1000 query-count cases (#110) — run once, in py312 and coverage; deselected in py310, py311, py313, py314",
+    "scale: N=1000 query-count cases (#110) — run once, in py312 and coverage (Django 5.2 LTS); deselected in py311, py313, py314 and the djlatest environments",
     "benchmark: timing suite (#111) — tox -e benchmark (PostgreSQL, local) and benchmark-mariadb-ci (CI) only; also registered by pytest-benchmark",
 ]
 
@@ -206,8 +193,9 @@ exclude_lines = [
 #
 # Environment naming follows ndict-tools convention (DD-009):
 #   Quality : basedpyright, flake8, black-check, isort-check, bandit
-#   Tests   : py310, py311, py312, py313, py314  (deps from base.django.txt)
-#   djlatest: py312-djlatest … py314-djlatest — activated at v0.9.0
+#   Tests   : py311, py312, py313, py314  (Django 5.2 LTS, base.django.txt)
+#   djlatest: py312-djlatest, py313-djlatest, py314-djlatest  (latest Django
+#             release, base.djlatest.txt) — since v0.9.0 (DQ-022, #136)
 #   Extras  : coverage, integration (v0.3.0), benchmark and growth (v0.8.0),
 #             pre-push
 #
@@ -215,7 +203,7 @@ exclude_lines = [
 #   .tox-config/scripts/test.sh       reads versions.txt
 #   .tox-config/scripts/coverage.sh   reads coverage-version.txt
 #
-# Refs: DD-006, DD-009, DD-011
+# Refs: DD-006, DD-009, DD-011, #136
 # -----------------------------------------------------------------------------
 [tool.tox]
 requires  = ["tox>=4", "tox-uv"]
@@ -227,18 +215,17 @@ env_list  = [
     "isort-check",
     "bandit",
     # Tests — Django 5.2 LTS (py314 from v0.8.0, Django >= 5.2.8)
-    "py310",
     "py311",
     "py312",
     "py313",
     "py314",
-    # Django 6.0+ — activated at v0.9.0
-    # "py312-djlatest",
-    # "py313-djlatest",
-    # "py314-djlatest",
+    # Tests — latest Django release (since v0.9.0)
+    "py312-djlatest",
+    "py313-djlatest",
+    "py314-djlatest",
 ]
 
-# Base for all test environments (py310, py311, py312, py313, py314)
+# Base for all test environments (Django 5.2 LTS unless overridden)
 # Quality environments override commands and deps entirely.
 # Coverage flags are intentionally absent: coverage is generated
 # by tox -e coverage only, not duplicated across all Python versions.
@@ -285,7 +272,7 @@ description         = "black — format check (no changes)"
 deps                = ["-r {toxinidir}/.tox-config/requirements/format.txt"]
 allowlist_externals = ["black"]
 commands            = [
-    ["black", "--check", "--diff", "--target-version", "py310", "src/", "tests/"],
+    ["black", "--check", "--diff", "--target-version", "py311", "src/", "tests/"],
 ]
 
 [tool.tox.env."isort-check"]
@@ -307,19 +294,15 @@ commands            = [
 # =============================================================================
 # Test environments — Django 5.2 LTS
 # Deps inherited from env_run_base (base.django.txt).
-# Commands inherited from env_run_base in py312; py310, py311, py313 and
-# py314 override them to deselect the `scale` marker.
+# Commands inherited from env_run_base in py312; py311, py313 and py314
+# override them to deselect the `scale` marker.
 # =============================================================================
 
-# The `scale` marker (N=1000 query-count cases, #110) runs in py312 only:
-# a query count does not depend on the Python version. A later `-m` given
-# on the command line replaces the one in [tool.pytest.ini_options] addopts,
-# so an environment that sets its own `-m` must also exclude `benchmark`.
-
-[tool.tox.env.py310]
-description = "pytest — Python 3.10 × Django 5.2 LTS"
-base_python = "python3.10"
-commands    = [["pytest", "-m", "not integration and not scale and not benchmark"]]
+# The `scale` marker (N=1000 query-count cases, #110) runs in py312 only,
+# on the long-support Django release, like coverage: a query count does not
+# depend on the Python version. A later `-m` given on the command line
+# replaces the one in [tool.pytest.ini_options] addopts, so an environment
+# that sets its own `-m` must also exclude `benchmark`.
 
 [tool.tox.env.py311]
 description = "pytest — Python 3.11 × Django 5.2 LTS"
@@ -342,24 +325,29 @@ base_python = "python3.14"
 commands    = [["pytest", "-m", "not integration and not scale and not benchmark"]]
 
 # =============================================================================
-# Test environments — Django latest (activated at v0.9.0)
-# Django 6.0+ does not support Python 3.10 or 3.11.
+# Test environments — latest Django release (since v0.9.0, DQ-022, #136)
+# base.djlatest.txt leaves Django unbounded: each run resolves the latest
+# release (6.1 today). Django 6.x does not support Python 3.11. The `scale`
+# marker is deselected: it runs once, on the long-support release (py312).
 # =============================================================================
 
-# [tool.tox.env."py312-djlatest"]
-# description = "pytest — Python 3.12 × Django latest (6.0+)"
-# base_python = "python3.12"
-# deps        = ["-r {toxinidir}/.tox-config/requirements/base.django.txt"]
+[tool.tox.env."py312-djlatest"]
+description = "pytest — Python 3.12 × latest Django release"
+base_python = "python3.12"
+deps        = ["-r {toxinidir}/.tox-config/requirements/base.djlatest.txt"]
+commands    = [["pytest", "-m", "not integration and not scale and not benchmark"]]
 
-# [tool.tox.env."py313-djlatest"]
-# description = "pytest — Python 3.13 × Django latest (6.0+)"
-# base_python = "python3.13"
-# deps        = ["-r {toxinidir}/.tox-config/requirements/base.django.txt"]
+[tool.tox.env."py313-djlatest"]
+description = "pytest — Python 3.13 × latest Django release"
+base_python = "python3.13"
+deps        = ["-r {toxinidir}/.tox-config/requirements/base.djlatest.txt"]
+commands    = [["pytest", "-m", "not integration and not scale and not benchmark"]]
 
-# [tool.tox.env."py314-djlatest"]
-# description = "pytest — Python 3.14 × Django latest (6.0+)"
-# base_python = "python3.14"
-# deps        = ["-r {toxinidir}/.tox-config/requirements/base.django.txt"]
+[tool.tox.env."py314-djlatest"]
+description = "pytest — Python 3.14 × latest Django release"
+base_python = "python3.14"
+deps        = ["-r {toxinidir}/.tox-config/requirements/base.djlatest.txt"]
+commands    = [["pytest", "-m", "not integration and not scale and not benchmark"]]
 
 # =============================================================================
 # Auto-fix environments (local only — not in CI)
@@ -370,7 +358,7 @@ description         = "black — auto-format code"
 deps                = ["-r {toxinidir}/.tox-config/requirements/format.txt"]
 allowlist_externals = ["black"]
 commands            = [
-    ["black", "--target-version", "py310", "src/", "tests/"],
+    ["black", "--target-version", "py311", "src/", "tests/"],
 ]
 
 [tool.tox.env.isort]
@@ -386,7 +374,7 @@ description         = "black + isort — auto-format everything"
 deps                = ["-r {toxinidir}/.tox-config/requirements/format.txt"]
 allowlist_externals = ["black", "isort"]
 commands            = [
-    ["black", "--target-version", "py310", "src/", "tests/"],
+    ["black", "--target-version", "py311", "src/", "tests/"],
     ["isort", "src/", "tests/"],
 ]
 
@@ -566,7 +554,7 @@ allowlist_externals = ["black", "isort", "bash", "basedpyright", "flake8", "band
 passenv             = ["HOME", "USER"]
 commands            = [
     # 1. Auto-format
-    ["black", "--target-version", "py310", "src/", "tests/"],
+    ["black", "--target-version", "py311", "src/", "tests/"],
     ["isort", "src/", "tests/"],
     # 2. Type checking
     ["bash", "-c", "basedpyright src; code=$?; [ $code -le 3 ]"],
@@ -579,7 +567,7 @@ commands            = [
      "src/",
      "tests/"],
     # 4. Format verification (should always pass after step 1)
-    ["black", "--check", "--diff", "--target-version", "py310", "src/", "tests/"],
+    ["black", "--check", "--diff", "--target-version", "py311", "src/", "tests/"],
     ["isort", "--check-only", "--diff", "src/", "tests/"],
     # 5. Security
     ["bandit", "-c", "pyproject.toml", "-r", "src/clade"],

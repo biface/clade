@@ -6,7 +6,8 @@
 # ──────────────────
 #   check       Quality analysis (flake8, black, isort, basedpyright, bandit)
 #               every push + MR
-#   test        pytest matrix (Django 5.2 × py310–314) + migrations
+#   test        pytest matrix (Django 5.2 LTS × py311–314, latest Django ×
+#               py312–314) + migrations
 #               every push + MR, after check
 #   integrate   PostgreSQL + ltree and MariaDB backend validation
 #               version tags + scheduled pipelines
@@ -28,8 +29,11 @@
 # ─────────────────────
 #   v0.1.0 → v0.7.0  Django 5.2 LTS only   Python 3.10–3.13
 #   v0.8.0            Django 5.2 LTS only   Python 3.10–3.14  (3.14: Django ≥ 5.2.8)
-#   v0.9.0            Django 5.2 + 6.x      Python 3.12–3.14  (djlatest, see below)
-#   v1.0.0            Django 5.2 + 6.x      Python 3.12–3.14
+#   v0.9.0            Django 5.2 LTS        Python 3.11–3.14
+#                     + latest release      Python 3.12–3.14  (djlatest, 6.1 today)
+#
+# Since v0.9.0 (DQ-022, #134): one long-support Django release plus the
+# latest feature release; Python >= 3.11. Django 6.2 LTS: #147.
 #
 # Required CI/CD variables (Settings → CI/CD → Variables)
 # ────────────────────────────────────────────────────────
@@ -176,7 +180,9 @@ check:docs:
 # PostgreSQL integration is handled by the dedicated integrate:postgresql job.
 #
 # The N=1000 query-count cases (pytest marker `scale`, #110) run in
-# test:py312 and cover:py312 only: the other tox environments deselect them.
+# test:py312 and cover:py312 only, on Django 5.2 LTS, like coverage: the
+# other tox environments, the latest-Django ones included, deselect them
+# (#136).
 
 .test_base:
   extends: .rules_on_push
@@ -190,13 +196,6 @@ check:docs:
   before_script:
     - pip install --quiet uv
     - uv pip install --system tox tox-uv
-
-# Django 5.2 LTS — Python 3.10
-test:py310:
-  extends: .test_base
-  image: python:3.10
-  script:
-    - tox -e py310
 
 # Django 5.2 LTS — Python 3.11
 test:py311:
@@ -226,6 +225,27 @@ test:py314:
   script:
     - tox -e py314
 
+# Latest Django release — Python 3.12 to 3.14 (DQ-022, #136). Django 6.x
+# does not support Python 3.11. Gating like the Django 5.2 jobs: Django 6.1
+# supports Python 3.14.
+test:py312-djlatest:
+  extends: .test_base
+  image: python:3.12
+  script:
+    - tox -e py312-djlatest
+
+test:py313-djlatest:
+  extends: .test_base
+  image: python:3.13
+  script:
+    - tox -e py313-djlatest
+
+test:py314-djlatest:
+  extends: .test_base
+  image: python:3.14
+  script:
+    - tox -e py314-djlatest
+
 # Migration validation — MR targeting staging branch only (DD-011)
 # Runs the full Django migration machinery (no --no-migrations).
 # Guarantees migrations are correct before reaching production.
@@ -243,34 +263,6 @@ test:migrations:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME =~ /^staging/'
   script:
     - tox -e migrations
-
-# ── TODO v0.9.0: Django 6.x environments (djlatest) ─────────────────────────
-# Activate at v0.9.0 by uncommenting these jobs and their counterparts in
-# pyproject.toml ([tool.tox] env_list) and .tox-config/versions.txt.
-# Python 3.14 runs on Django 5.2 since v0.8.0 (test:py314); whether
-# py314-djlatest keeps allow_failure is decided at v0.9.0. Each djlatest
-# environment must also decide whether it runs the `scale` marker (#110):
-# a query count can depend on the Django version.
-#
-# test:py312-djlatest:
-#   extends: .test_base
-#   image: python:3.12
-#   script:
-#     - tox -e py312-djlatest
-#
-# test:py313-djlatest:
-#   extends: .test_base
-#   image: python:3.13
-#   script:
-#     - tox -e py313-djlatest
-#
-# test:py314-djlatest:
-#   extends: .test_base
-#   image: python:3.14
-#   allow_failure: true
-#   script:
-#     - tox -e py314-djlatest
-# ─────────────────────────────────────────────────────────────────────────────
 
 # ─── Stage: integrate ─────────────────────────────────────────────────────────
 # PostgreSQL + ltree backend validation.
@@ -432,11 +424,13 @@ cover:py312:
     - .rules_main_or_tag
   stage: cover
   needs:
-    - test:py310
     - test:py311
     - test:py312
     - test:py313
     - test:py314
+    - test:py312-djlatest
+    - test:py313-djlatest
+    - test:py314-djlatest
   script:
     - tox -e coverage
   after_script:
@@ -465,11 +459,13 @@ build:package:
     - check:black
     - check:isort
     - check:bandit
-    - test:py310
     - test:py311
     - test:py312
     - test:py313
     - test:py314
+    - test:py312-djlatest
+    - test:py313-djlatest
+    - test:py314-djlatest
     - integrate:postgresql
     - integrate:mariadb
     - cover:py312
