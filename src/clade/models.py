@@ -20,6 +20,8 @@ from clade.fields import descent, lineage
 from clade.managers import NodeManager
 from clade.signals import guarded_save, parent_cycle_message
 
+__all__ = ["CladeNode"]
+
 
 class CladeNode(models.Model):
     """Abstract base class for hierarchical (tree) models.

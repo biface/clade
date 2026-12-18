@@ -72,6 +72,14 @@ from clade.signals import _join
 if TYPE_CHECKING:
     from django.db.models import Field, Model
 
+__all__ = [
+    "rebuild_paths",
+    "rebuild_affinities",
+    "PathReport",
+    "ChannelReport",
+    "AffinityReport",
+]
+
 # Keys named in an error message, at most.
 _SAMPLE = 10
 

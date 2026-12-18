@@ -38,6 +38,9 @@ from django.db.models import F
 from clade._batching import in_chunks
 from clade.fields import ReplacePathPrefix, get_path_field
 
+# The module is internal, apart from ADOPT (DA-021).
+__all__ = ["ADOPT"]
+
 # Instance attribute through which each deleted node carries the rewrite plan
 # of its deletion: post_delete receives the instances, not the Collector.
 _PLAN = "_clade_adopt_plan"

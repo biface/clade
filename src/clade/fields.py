@@ -65,6 +65,19 @@ from django.db.migrations.operations.base import Operation
 from django.db.models import Lookup
 from django.db.models.functions import Cast, Concat, Substr
 
+# Public names (DA-021). The lookup classes (DescendantOf, AncestorOf,
+# DescendsFrom) and the functions ReplacePathPrefix and NLevel are internal:
+# the lookups are public by their names only.
+__all__ = [
+    "LtreeField",
+    "ConditionalAlterField",
+    "AddPathGistIndex",
+    "PathLengthError",
+    "lineage",
+    "descent",
+    "get_path_field",
+]
+
 
 class LtreeField(models.CharField):
     """Materialized path field — ltree on PostgreSQL, VARCHAR elsewhere.

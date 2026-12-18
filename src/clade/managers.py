@@ -51,6 +51,8 @@ from django.db.models.functions import Length, Replace
 
 from clade.fields import LtreeField, NLevel, get_path_field
 
+__all__ = ["NodeManager", "NodeQuerySet"]
+
 
 def _cached_parent(node):
     """*node*'s cached parent object, if it can stand for ``parent_id``.

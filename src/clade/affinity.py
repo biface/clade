@@ -84,6 +84,16 @@ from clade._batching import in_chunks, insert_batch_size
 if TYPE_CHECKING:
     from django.db.models import Field, Model, QuerySet
 
+# Public names (DA-021). ``Meta.affinity_rules`` is public too; the signal
+# handlers and their registration are internal.
+__all__ = [
+    "AffinityRule",
+    "Affinity",
+    "HeterogeneousAffinityError",
+    "affinities_of",
+    "affinities_of_grouped",
+]
+
 
 class AffinityRule:
     """Declarative Affinity rule, registered via ``Meta.affinity_rules``.
