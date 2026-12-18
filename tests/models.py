@@ -3,6 +3,9 @@
 #
 # SimpleNode   Default CASCADE deletion (CladeNode default).
 # AdoptNode    Custom ADOPT deletion — re-parents children on delete.
+# ProtectNode / RestrictNode
+#              PROTECT and RESTRICT deletion: a node keeps its children,
+#              or the deletion is refused (#139).
 # AffinityDepartment / AffinityProject
 #              Minimal AffinityRule pair (DD-005) — "geo" channel on
 #              region/cost_center, "management" channel on manager/lead.
@@ -25,13 +28,14 @@
 #              of v0.8.0 measure identical models.
 #
 # Refs: DD-005 (#5), DD-012 (#39), DD-014 (#41), DD-020 (#107), #47, #49,
-#       #109, #111, #129
+#       #109, #111, #129, #139
 # =============================================================================
 
 from django.db import models
 
 from clade.affinity import AffinityRule
 from clade.deletion import ADOPT
+from clade.fields import descent
 from clade.models import CladeNode
 
 
@@ -62,6 +66,40 @@ class AdoptNode(CladeNode):
         on_delete=ADOPT,
         related_name="children",
     )
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class ProtectNode(CladeNode):
+    """Concrete CladeNode whose parent field uses ``PROTECT`` (#139).
+
+    A node with children cannot be deleted: Django raises
+    ``ProtectedError`` before writing anything.
+    """
+
+    name = models.CharField(max_length=64)
+    parent = descent(on_delete=models.PROTECT)
+
+    class Meta(CladeNode.Meta):
+        app_label = "tests"
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class RestrictNode(CladeNode):
+    """Concrete CladeNode whose parent field uses ``RESTRICT`` (#139).
+
+    A node with children is deleted only along with them: Django raises
+    ``RestrictedError`` when a child would survive.
+    """
+
+    name = models.CharField(max_length=64)
+    parent = descent(on_delete=models.RESTRICT)
 
     class Meta(CladeNode.Meta):
         app_label = "tests"
