@@ -261,8 +261,10 @@ description         = "basedpyright — static type checking, with django-stubs"
 deps                = ["-r {toxinidir}/.tox-config/requirements/type-check.django.txt"]
 allowlist_externals = ["basedpyright"]
 commands            = [
-    # Blocking (#140): any error fails the environment.
-    ["basedpyright", "src"],
+    # Blocking (#140): any error fails the environment. --pythonpath pins
+    # this environment's interpreter: without it basedpyright reads the
+    # packages of the project's .venv, when there is one, not those of tox.
+    ["basedpyright", "--pythonpath", "{env_python}", "src"],
 ]
 
 [tool.tox.env.basedpyright-nostubs]
@@ -270,8 +272,10 @@ description         = "basedpyright — static type checking, without django-stu
 deps                = ["-r {toxinidir}/.tox-config/requirements/type-check.nostubs.txt"]
 allowlist_externals = ["basedpyright"]
 commands            = [
-    # Blocking (#140); standard mode, see [tool.basedpyright].
-    ["basedpyright", "--project", ".tox-config/pyright-nostubs.json", "src"],
+    # Blocking (#140); standard mode, see [tool.basedpyright]. --pythonpath
+    # as in the basedpyright environment.
+    ["basedpyright", "--pythonpath", "{env_python}",
+     "--project", ".tox-config/pyright-nostubs.json", "src"],
 ]
 
 [tool.tox.env.flake8]
@@ -579,7 +583,8 @@ commands            = [
     ["isort", "src/", "tests/"],
     # 2. Type checking, blocking (#140): with django-stubs here; without them
     #    in their own environment, since this one installs the stubs.
-    ["basedpyright", "src"],
+    #    --pythonpath as in the basedpyright environment.
+    ["basedpyright", "--pythonpath", "{env_python}", "src"],
     ["tox", "-e", "basedpyright-nostubs"],
     # 3. Lint
     ["flake8",
