@@ -60,7 +60,7 @@
 # save() are repaired by the rebuild tools (#122), not by a resave.
 #
 # Refs: DD-004 (#4), DD-005 (#5, amended 2026-08 — allowlist), DD-020 (#107),
-#       #66, #109, #119, #120, #121, #122, #128, #129
+#       #66, #109, #119, #120, #121, #122, #128, #129, #138
 # =============================================================================
 
 from __future__ import annotations
@@ -1185,11 +1185,11 @@ def _recompute_shared_closure(channel: str, seed_instances=None) -> int:
 # points, not one flag-controlled function, so the return type never
 # depends on the data found at runtime:
 #
-#   affinities_of(node, channel=None)          -> QuerySet[Model]
+#   affinities_of(node, *, channel=None)          -> QuerySet[Model]
 #       Single-model QuerySet. Raises HeterogeneousAffinityError if the
 #       result would span more than one partner model.
 #
-#   affinities_of_grouped(node, channel=None)  -> dict[type[Model], QuerySet]
+#   affinities_of_grouped(node, *, channel=None)  -> dict[type[Model], QuerySet]
 #       Never raises. One key per distinct partner model found.
 #
 # CladeNode.affinities()/affinities_grouped() and
@@ -1273,7 +1273,7 @@ def _rule_target_model_for_channel(node: Model, channel: str) -> type[Model] | N
 
 
 def affinities_of_grouped(
-    node: Model, channel: str | None = None
+    node: Model, *, channel: str | None = None
 ) -> dict[type[Model], QuerySet[Model]]:
     """Return ``{partner_model: QuerySet}`` for every partner of *node*.
 
@@ -1312,7 +1312,7 @@ def affinities_of_grouped(
     return result
 
 
-def affinities_of(node: Model, channel: str | None = None) -> QuerySet[Model]:
+def affinities_of(node: Model, *, channel: str | None = None) -> QuerySet[Model]:
     """Return a single ``QuerySet`` of *node*'s Affinity partners.
 
     Raises ``HeterogeneousAffinityError`` if the matching rows reference

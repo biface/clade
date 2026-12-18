@@ -39,8 +39,13 @@
 # filters parent_id on a value and uses its index, where a subquery hid
 # the value and let PostgreSQL walk a whole flat family.
 #
+# Options by keyword only
+# -----------------------
+# cousins_of() takes ``degree``, affinities_of() and affinities_of_grouped()
+# take ``channel``, by keyword only, as across the public API (#138).
+#
 # Refs: DD-003 (#3), DD-013 (#40), DD-015, DD-016 (#56), DD-020 (#107), #45,
-#       #115, #116, #131
+#       #115, #116, #131, #138
 # =============================================================================
 
 from __future__ import annotations
@@ -248,7 +253,7 @@ class NodeQuerySet(models.QuerySet):
         """
         return self.filter(parent__in=self.siblings_of(node))
 
-    def cousins_of(self, node, degree: int = 2):
+    def cousins_of(self, node, *, degree: int = 2):
         """Return nodes sharing a common ancestor exactly *degree* levels
         above *node*, at the same depth as *node* (**symmetric degree**,
         not genealogical ``degree``/``removed`` — see DD-016).
@@ -332,7 +337,7 @@ class NodeManager(models.Manager):
     def niblings_of(self, node):
         return self.get_queryset().niblings_of(node)
 
-    def cousins_of(self, node, degree: int = 2):
+    def cousins_of(self, node, *, degree: int = 2):
         return self.get_queryset().cousins_of(node, degree=degree)
 
     # ── Affinity (DD-005, #70) ──────────────────────────────────────────────
@@ -340,12 +345,12 @@ class NodeManager(models.Manager):
     # (clade.affinity.Affinity), not self.model — logic lives in
     # clade/affinity.py, these are thin proxies.
 
-    def affinities_of(self, node, channel: str | None = None):
+    def affinities_of(self, node, *, channel: str | None = None):
         from clade.affinity import affinities_of
 
         return affinities_of(node, channel=channel)
 
-    def affinities_of_grouped(self, node, channel: str | None = None):
+    def affinities_of_grouped(self, node, *, channel: str | None = None):
         from clade.affinity import affinities_of_grouped
 
         return affinities_of_grouped(node, channel=channel)

@@ -9,6 +9,7 @@
 #   #60  extended kinship instance methods
 #   #116 field factories, transactional save
 #   #126 reparent cycle guard, clean()
+#   #138 degree and channel by keyword only
 # =============================================================================
 
 from __future__ import annotations
@@ -215,7 +216,7 @@ class CladeNode(models.Model):
         """
         return type(self).objects.niblings_of(self)
 
-    def cousins(self, degree: int = 2):
+    def cousins(self, *, degree: int = 2):
         """Return nodes sharing a common ancestor *degree* levels above
         this node, at the same depth (**symmetric degree** — see DD-016).
 
@@ -229,7 +230,7 @@ class CladeNode(models.Model):
 
     # ── Affinity (DD-005, #70) ──────────────────────────────────────────────
 
-    def affinities(self, channel: str | None = None):
+    def affinities(self, *, channel: str | None = None):
         """Return a single QuerySet of this node's Affinity partners.
 
         Delegates to ``type(self).objects.affinities_of(self, channel=...)``.
@@ -240,7 +241,7 @@ class CladeNode(models.Model):
         """
         return type(self).objects.affinities_of(self, channel=channel)
 
-    def affinities_grouped(self, channel: str | None = None):
+    def affinities_grouped(self, *, channel: str | None = None):
         """Return ``{partner_model: QuerySet}`` of this node's Affinity
         partners, grouped by model. Never raises — see
         ``clade.affinity.affinities_of_grouped()``.
