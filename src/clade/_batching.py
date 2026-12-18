@@ -121,6 +121,7 @@ def insert_batch_size(
     The smaller of Django's own limit and, on MySQL/MariaDB, the number of
     rows the server's packet can carry. Pass it as ``batch_size``.
     """
+    # Without django-stubs, Model has no _meta (the metaclass sets it).
     meta = model._meta  # type: ignore[reportAttributeAccessIssue]
     fields = [f for f in meta.concrete_fields if not f.primary_key]
     size = max(connections[using].ops.bulk_batch_size(fields, objs), 1)
@@ -170,6 +171,7 @@ def update_batch_size(
     them), on MySQL/MariaDB the rows the server's packet can carry, and
     ``UPDATE_BATCH_LIMIT``. Pass it as ``batch_size``.
     """
+    # Without django-stubs, Model has no _meta (the metaclass sets it).
     meta = model._meta  # type: ignore[reportAttributeAccessIssue]
     counted = [meta.pk, meta.pk, *fields]
     size = max(connections[using].ops.bulk_batch_size(counted, objs), 1)

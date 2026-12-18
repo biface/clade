@@ -57,13 +57,25 @@
 from __future__ import annotations
 
 import functools
-from typing import Any, Literal
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 from django.core.exceptions import ImproperlyConfigured
 from django.db import DataError, NotSupportedError, migrations, models
 from django.db.migrations.operations.base import Operation
 from django.db.models import Lookup
 from django.db.models.functions import Cast, Concat, Substr
+
+if TYPE_CHECKING:
+    from django.contrib.postgres.indexes import GistIndex
+    from django.db.backends.base.base import BaseDatabaseWrapper
+    from django.db.backends.base.schema import BaseDatabaseSchemaEditor
+    from django.db.migrations.state import ProjectState, StateApps
+    from django.db.models.sql.compiler import SQLCompiler
+
+# What as_sql() returns: the SQL and its parameters, as django-stubs types
+# them (its private alias _AsSqlType).
+_SQL: TypeAlias = "tuple[str, tuple[str | int, ...]]"
 
 # Public names (DA-021). The lookup classes (DescendantOf, AncestorOf,
 # DescendsFrom) and the functions ReplacePathPrefix and NLevel are internal:
@@ -106,7 +118,7 @@ class LtreeField(models.CharField):
     rather than instantiating ``LtreeField`` by hand (``clade.W001``).
     """
 
-    def db_type(self, connection) -> str:
+    def db_type(self, connection: BaseDatabaseWrapper) -> str:
         """Return the database column type.
 
         Returns ``"ltree"`` on PostgreSQL; delegates to ``CharField``
@@ -131,7 +143,10 @@ class LtreeField(models.CharField):
         """
         return "CharField"
 
-    def deconstruct(self):
+    # Without django-stubs, Field.deconstruct() is untyped.
+    def deconstruct(  # type: ignore[reportIncompatibleMethodOverride]
+        self,
+    ) -> tuple[str, str, Sequence[Any], dict[str, Any]]:
         """Return field deconstruction for migration serialisation.
 
         Overrides the path to ``clade.fields.LtreeField`` so that
@@ -139,7 +154,7 @@ class LtreeField(models.CharField):
         """
         name, path, args, kwargs = super().deconstruct()
         path = "clade.fields.LtreeField"
-        return name, path, args, kwargs
+        return name, path, args, kwargs  # type: ignore[reportReturnType]
 
 
 # =============================================================================
@@ -163,10 +178,12 @@ class DescendantOf(Lookup):
 
     lookup_name = "descendant_of"
 
-    def as_sql(self, compiler, connection):
+    def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _SQL:
         lhs, lhs_params = self.process_lhs(compiler, connection)
         rhs, rhs_params = self.process_rhs(compiler, connection)
-        return f"{lhs} <@ {rhs}", lhs_params + rhs_params
+        # Without django-stubs, process_lhs() and process_rhs() are untyped.
+        sql = f"{lhs} <@ {rhs}"
+        return sql, lhs_params + rhs_params  # type: ignore[reportReturnType]
 
 
 class AncestorOf(Lookup):
@@ -178,10 +195,12 @@ class AncestorOf(Lookup):
 
     lookup_name = "ancestor_of"
 
-    def as_sql(self, compiler, connection):
+    def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _SQL:
         lhs, lhs_params = self.process_lhs(compiler, connection)
         rhs, rhs_params = self.process_rhs(compiler, connection)
-        return f"{lhs} @> {rhs}", lhs_params + rhs_params
+        # Without django-stubs, process_lhs() and process_rhs() are untyped.
+        sql = f"{lhs} @> {rhs}"
+        return sql, lhs_params + rhs_params  # type: ignore[reportReturnType]
 
 
 # =============================================================================
@@ -219,11 +238,12 @@ class DescendsFrom(Lookup):
 
     lookup_name = "descends_from"
 
-    def as_sql(self, compiler, connection):
+    def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _SQL:
         lhs, lhs_params = self.process_lhs(compiler, connection)
         if connection.vendor == "postgresql":
             rhs, rhs_params = self.process_rhs(compiler, connection)
-            return (
+            # Without django-stubs, process_lhs() and process_rhs() are untyped.
+            return (  # type: ignore[reportReturnType]
                 f"({lhs} <@ {rhs} AND {lhs} <> {rhs})",
                 (*lhs_params, *rhs_params, *lhs_params, *rhs_params),
             )
@@ -292,20 +312,21 @@ class ReplacePathPrefix(models.Func):
     output field is the wrapped path field.
     """
 
-    def __init__(self, expression, old: str, new: str, **extra):
+    def __init__(self, expression: Any, old: str, new: str, **extra: Any) -> None:
         super().__init__(expression, **extra)
         self.old = old
         self.new = new
 
-    def as_sql(
+    # Without django-stubs, Func.as_sql() and compile() are untyped.
+    def as_sql(  # type: ignore[reportIncompatibleMethodOverride]
         self,
-        compiler,
-        connection,
-        function=None,
-        template=None,
-        arg_joiner=None,
-        **extra_context,
-    ):
+        compiler: SQLCompiler,
+        connection: BaseDatabaseWrapper,
+        function: str | None = None,
+        template: str | None = None,
+        arg_joiner: str | None = None,
+        **extra_context: Any,
+    ) -> _SQL:
         # Func's signature, kept for type checkers. Both branches compose
         # Django expressions and compile them, whatever the backend.
         (path,) = self.get_source_expressions()
@@ -336,7 +357,7 @@ class ReplacePathPrefix(models.Func):
         else:
             # Skip the separator after <old> as well.
             rewritten = Substr(path, len(self.old) + 2, output_field=field)
-        return compiler.compile(rewritten)
+        return compiler.compile(rewritten)  # type: ignore[reportReturnType]
 
 
 # =============================================================================
@@ -366,7 +387,7 @@ class NLevel(models.Func):
 
     function = "nlevel"
 
-    def __init__(self, *expressions, **extra):
+    def __init__(self, *expressions: Any, **extra: Any) -> None:
         # output_field is set via Func's own constructor parameter rather
         # than as a class attribute: Expression.output_field is a
         # cached_property in django-stubs, and a plain-attribute override
@@ -422,28 +443,46 @@ class ConditionalAlterField(migrations.AlterField):
         Pass additional vendors if future backends gain ltree support.
     """
 
-    def __init__(self, *args, vendors: tuple[str, ...] = ("postgresql",), **kwargs):
+    def __init__(
+        self, *args: Any, vendors: tuple[str, ...] = ("postgresql",), **kwargs: Any
+    ) -> None:
         self.vendors = vendors
         super().__init__(*args, **kwargs)
 
-    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+    def database_forwards(
+        self,
+        app_label: str,
+        schema_editor: BaseDatabaseSchemaEditor,
+        from_state: ProjectState,
+        to_state: ProjectState,
+    ) -> None:
         """Execute the AlterField only on supported backends."""
         if schema_editor.connection.vendor in self.vendors:
             super().database_forwards(app_label, schema_editor, from_state, to_state)
 
-    def database_backwards(self, app_label, schema_editor, from_state, to_state):
+    def database_backwards(
+        self,
+        app_label: str,
+        schema_editor: BaseDatabaseSchemaEditor,
+        from_state: ProjectState,
+        to_state: ProjectState,
+    ) -> None:
         """Reverse the AlterField only on supported backends."""
         if schema_editor.connection.vendor in self.vendors:
             super().database_backwards(app_label, schema_editor, from_state, to_state)
 
-    def deconstruct(self):
+    # Without django-stubs, Operation.deconstruct() is untyped.
+    def deconstruct(  # type: ignore[reportIncompatibleMethodOverride]
+        self,
+    ) -> tuple[str, Sequence[Any], dict[str, Any]]:
         """Return operation deconstruction for migration serialisation."""
         name, args, kwargs = super().deconstruct()
         if self.vendors != ("postgresql",):
             kwargs["vendors"] = self.vendors
         return name, args, kwargs
 
-    def describe(self) -> str:  # type: ignore[override]
+    # Without django-stubs, AlterField.describe() returns an untyped value.
+    def describe(self) -> str:  # type: ignore[reportIncompatibleMethodOverride]
         """Return a human-readable description for ``showmigrations``."""
         vendors = ", ".join(self.vendors)
         return f"{super().describe()} (conditional on: {vendors})"
@@ -490,15 +529,21 @@ class AddPathGistIndex(Operation):
 
     def __init__(
         self, model_name: str, name: str | None = None, concurrently: bool = False
-    ):
+    ) -> None:
         self.model_name = model_name
         self.name = name
         self.concurrently = concurrently
 
-    def state_forwards(self, app_label, state):
+    def state_forwards(self, app_label: str, state: ProjectState) -> None:
         """Leave the migration state untouched (state-less operation)."""
 
-    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+    def database_forwards(
+        self,
+        app_label: str,
+        schema_editor: BaseDatabaseSchemaEditor,
+        from_state: ProjectState,
+        to_state: ProjectState,
+    ) -> None:
         """Create the index on PostgreSQL; do nothing elsewhere."""
         if schema_editor.connection.vendor != "postgresql":
             return
@@ -509,7 +554,13 @@ class AddPathGistIndex(Operation):
         sql = index.create_sql(model, schema_editor, concurrently=self.concurrently)
         schema_editor.execute(sql, params=None)
 
-    def database_backwards(self, app_label, schema_editor, from_state, to_state):
+    def database_backwards(
+        self,
+        app_label: str,
+        schema_editor: BaseDatabaseSchemaEditor,
+        from_state: ProjectState,
+        to_state: ProjectState,
+    ) -> None:
         """Drop the index on PostgreSQL; do nothing elsewhere."""
         if schema_editor.connection.vendor != "postgresql":
             return
@@ -518,26 +569,34 @@ class AddPathGistIndex(Operation):
         sql = index.remove_sql(model, schema_editor, concurrently=self.concurrently)
         schema_editor.execute(sql)
 
-    def _index(self, app_label, state):
+    def _index(
+        self, app_label: str, state: ProjectState
+    ) -> tuple[type[models.Model], GistIndex]:
         """The model of *state* and the GiST index on its path field."""
         # Imported here: projects off PostgreSQL never load contrib.postgres.
         from django.contrib.postgres.indexes import GistIndex
 
-        model = state.apps.get_model(app_label, self.model_name)
-        field_name: str = get_path_field(model).name  # type: ignore[assignment]
+        # Without django-stubs, ProjectState.apps reads as a cached_property
+        # and Field.name as str | None.
+        apps: StateApps = state.apps  # type: ignore[reportAssignmentType]
+        model = apps.get_model(app_label, self.model_name)
+        path_field = get_path_field(model)
+        field_name: str = path_field.name  # type: ignore[reportAssignmentType]
         index = GistIndex(fields=[field_name], name=self.name or "")
         if not self.name:
             index.set_name_with_model(model)
         return model, index
 
-    def _ensure_not_in_transaction(self, schema_editor):
+    def _ensure_not_in_transaction(
+        self, schema_editor: BaseDatabaseSchemaEditor
+    ) -> None:
         if self.concurrently and schema_editor.connection.in_atomic_block:
             raise NotSupportedError(
                 "AddPathGistIndex(concurrently=True) cannot run inside a "
                 "transaction: set atomic = False on the Migration."
             )
 
-    def deconstruct(self):
+    def deconstruct(self) -> tuple[str, list[Any], dict[str, Any]]:
         """Return operation deconstruction for migration serialisation.
 
         Django's migration writer imports the class from its module
@@ -673,6 +732,7 @@ def get_path_field(model: type[models.Model]) -> LtreeField:
         ImproperlyConfigured: The model has no ``LtreeField``, or more than
             one.
     """
+    # Without django-stubs, Model has no _meta (the metaclass sets it).
     meta = model._meta  # type: ignore[reportAttributeAccessIssue]
     ltree_fields = [f for f in meta.fields if isinstance(f, LtreeField)]
     if not ltree_fields:
@@ -717,6 +777,7 @@ class PathLengthError(DataError):
         self.max_length = field.max_length
         self.field_name = field.name
         depth = path.count(".") + 1
+        # Without django-stubs, Model has no _meta (the metaclass sets it).
         label = model._meta.label  # type: ignore[reportAttributeAccessIssue]
         super().__init__(
             f"The path of {label} pk={pk} would be {len(path)} "

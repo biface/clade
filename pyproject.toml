@@ -128,13 +128,25 @@ ensure_newline_before_comments = true
 #     untyped, so every use of it is Unknown in strict mode; standard mode
 #     still catches clade code that depends on a name only the stubs know.
 #
+# Two forms of ignore, one per run, each with a comment saying why:
+#   - `# pyright: ignore[<rule>]`: a gap in django-stubs, for the run with
+#     the stubs; reportUnnecessaryTypeIgnoreComment flags it once stale.
+#   - `# type: ignore[<rule>]`: Django read without stubs, for the run
+#     without them only; the run with the stubs disregards these comments
+#     (enableTypeIgnoreComments = false, set with the last step).
+#
 # Refs: DQ-009, DA-021 (#133), #140
 # -----------------------------------------------------------------------------
 [tool.basedpyright]
 include               = ["src/clade"]
 pythonVersion         = "3.11"
 typeCheckingMode      = "standard"
-strict                = []
+strict                = [
+    "src/clade/_batching.py",
+    "src/clade/_discovery.py",
+    "src/clade/deletion.py",
+    "src/clade/fields.py",
+]
 reportMissingImports  = true
 reportMissingTypeStubs = false
 
