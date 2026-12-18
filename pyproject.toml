@@ -115,13 +115,26 @@ ensure_newline_before_comments = true
 
 
 # -----------------------------------------------------------------------------
-# basedpyright — type checking (reads from [tool.pyright])
-# Refs: DD-009
+# basedpyright — type checking
+#
+# Two runs, both blocking (#140):
+#   - with django-stubs (tox -e basedpyright): the reference run. DA-021
+#     asks for strict mode on src/clade, migrations excluded. Strict mode
+#     is reached module by module: a module joins the `strict` list once
+#     annotated; the last step sets typeCheckingMode to "strict" and drops
+#     the list.
+#   - without django-stubs (tox -e basedpyright-nostubs): standard mode,
+#     through .tox-config/pyright-nostubs.json. Without the stubs Django is
+#     untyped, so every use of it is Unknown in strict mode; standard mode
+#     still catches clade code that depends on a name only the stubs know.
+#
+# Refs: DQ-009, DA-021 (#133), #140
 # -----------------------------------------------------------------------------
-[tool.pyright]
+[tool.basedpyright]
 include               = ["src/clade"]
 pythonVersion         = "3.11"
-typeCheckingMode      = "standard"  # strict incompatible with django-stubs partial typing
+typeCheckingMode      = "standard"
+strict                = []
 reportMissingImports  = true
 reportMissingTypeStubs = false
 
@@ -192,7 +205,8 @@ exclude_lines = [
 # tox — test orchestration
 #
 # Environment naming follows ndict-tools convention (DD-009):
-#   Quality : basedpyright, flake8, black-check, isort-check, bandit
+#   Quality : basedpyright, basedpyright-nostubs, flake8, black-check,
+#             isort-check, bandit
 #   Tests   : py311, py312, py313, py314  (Django 5.2 LTS, base.django.txt)
 #   djlatest: py312-djlatest, py313-djlatest, py314-djlatest  (latest Django
 #             release, base.djlatest.txt) — since v0.9.0 (DQ-022, #136)
@@ -210,6 +224,7 @@ requires  = ["tox>=4", "tox-uv"]
 env_list  = [
     # Quality (parallel in CI, sequential locally)
     "basedpyright",
+    "basedpyright-nostubs",
     "flake8",
     "black-check",
     "isort-check",
@@ -242,15 +257,21 @@ commands = [
 # =============================================================================
 
 [tool.tox.env.basedpyright]
-description         = "basedpyright — static type checking"
+description         = "basedpyright — static type checking, with django-stubs"
 deps                = ["-r {toxinidir}/.tox-config/requirements/type-check.django.txt"]
-allowlist_externals = ["bash"]
+allowlist_externals = ["basedpyright"]
 commands            = [
-    # uv-venv-runner installs deps into .venv/bin/ (project venv), which is on PATH.
-    # bash inherits that PATH and finds basedpyright there.
-    # Exit 0 = ok, 1/2/3 = warnings/errors found; all acceptable.
-    # Exit > 3 = tool failure → tox reports failure correctly.
-    ["bash", "-c", "basedpyright src; code=$?; [ $code -le 3 ]"],
+    # Blocking (#140): any error fails the environment.
+    ["basedpyright", "src"],
+]
+
+[tool.tox.env.basedpyright-nostubs]
+description         = "basedpyright — static type checking, without django-stubs"
+deps                = ["-r {toxinidir}/.tox-config/requirements/type-check.nostubs.txt"]
+allowlist_externals = ["basedpyright"]
+commands            = [
+    # Blocking (#140); standard mode, see [tool.basedpyright].
+    ["basedpyright", "--project", ".tox-config/pyright-nostubs.json", "src"],
 ]
 
 [tool.tox.env.flake8]
@@ -550,14 +571,16 @@ commands    = [["sphinx-build", "-b", "html", "docs/source", "docs/_build/html",
 [tool.tox.env.pre-push]
 description         = "Full local workflow before push (format + quality + tests + coverage)"
 deps                = ["-r {toxinidir}/.tox-config/requirements/full.django.txt"]
-allowlist_externals = ["black", "isort", "bash", "basedpyright", "flake8", "bandit"]
+allowlist_externals = ["black", "isort", "bash", "basedpyright", "flake8", "bandit", "tox"]
 passenv             = ["HOME", "USER"]
 commands            = [
     # 1. Auto-format
     ["black", "--target-version", "py311", "src/", "tests/"],
     ["isort", "src/", "tests/"],
-    # 2. Type checking
-    ["bash", "-c", "basedpyright src; code=$?; [ $code -le 3 ]"],
+    # 2. Type checking, blocking (#140): with django-stubs here; without them
+    #    in their own environment, since this one installs the stubs.
+    ["basedpyright", "src"],
+    ["tox", "-e", "basedpyright-nostubs"],
     # 3. Lint
     ["flake8",
      "--max-line-length=88",

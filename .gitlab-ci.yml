@@ -4,8 +4,9 @@
 #
 # Pipeline structure
 # ──────────────────
-#   check       Quality analysis in one job (basedpyright, flake8, black,
-#               isort, bandit, docs) — every push + MR (#148)
+#   check       Quality analysis in one job (basedpyright with and without
+#               django-stubs, flake8, black, isort, bandit, docs) — every
+#               push + MR (#148, #140)
 #   test        pytest matrix (Django 5.2 LTS × py311–314, latest Django ×
 #               py312–314) + migrations, after check
 #               full matrix: MR, main, staging/*, version tags; pushes to
@@ -145,7 +146,7 @@ check:quality:
     - .rules_on_push
   stage: check
   script:
-    - tox -e basedpyright,flake8,black-check,isort-check,bandit,docs
+    - tox -e basedpyright,basedpyright-nostubs,flake8,black-check,isort-check,bandit,docs
   artifacts:
     name: "flake8-report-$CI_COMMIT_SHORT_SHA"
     when: always

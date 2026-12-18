@@ -1,0 +1,2 @@
+-r type-check.txt
+django~=5.2
