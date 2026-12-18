@@ -10,6 +10,7 @@
 #   #116 field factories, transactional save
 #   #126 reparent cycle guard, clean()
 #   #138 degree and channel by keyword only
+#   #139 on_delete of the parent field, clade.E005
 # =============================================================================
 
 from __future__ import annotations
@@ -41,7 +42,9 @@ class CladeNode(models.Model):
     parent : ForeignKey (self, nullable) — ``descent()``
         Direct ancestor.  ``None`` for root nodes.
         ``on_delete`` defaults to ``CASCADE``; redeclare the field with
-        ``descent(on_delete=ADOPT)`` to re-parent children on deletion.
+        ``descent(on_delete=ADOPT)`` to re-parent children on deletion, or
+        with ``PROTECT`` or ``RESTRICT`` to refuse deleting a node with
+        children. Any other value is refused by ``clade.E005``.
     path : LtreeField — ``lineage()``
         Dot-separated integer PK chain (e.g. ``"1.2.4.6"``).
         Stored as ``ltree`` on PostgreSQL, ``VARCHAR`` elsewhere.

@@ -22,10 +22,12 @@
 #
 #   post_delete Rewrites the paths of the surviving descendants, by the
 #               parent foreign key's on_delete (#114): nothing under
-#               CASCADE; under ADOPT, the plan built during collection, run
-#               once per deletion (clade/deletion.py); otherwise a
-#               recomputation of every descendant path. ADOPT only removes
-#               labels from paths: no length check is needed.
+#               CASCADE, PROTECT or RESTRICT, which leave no surviving
+#               descendant (#139); under ADOPT, the plan built during
+#               collection, run once per deletion (clade/deletion.py);
+#               otherwise a recomputation of every descendant path, reached
+#               only by a project that silences clade.E005. ADOPT only
+#               removes labels from paths: no length check is needed.
 #
 # The path field is resolved by get_path_field(), never written "path" by
 # hand: a CladeNode subclass may rename it (DD-020, #116).
@@ -42,8 +44,8 @@
 # Subtrees are selected with the descends_from lookup, served by the path
 # field's index on every backend (#125).
 #
-# Refs: DD-013 (#40), DD-014 (#41), DD-020 (#107), #44, #113, #114, #116,
-#       #122, #125, #126
+# Refs: DD-013 (#40), DD-014 (#41), DD-020 (#107), DA-021 (#133), #44, #113,
+#       #114, #116, #122, #125, #126, #139
 # =============================================================================
 
 from __future__ import annotations
@@ -51,7 +53,17 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from django.db.models import CASCADE, Case, F, Q, TextField, Value, When
+from django.db.models import (
+    CASCADE,
+    PROTECT,
+    RESTRICT,
+    Case,
+    F,
+    Q,
+    TextField,
+    Value,
+    When,
+)
 from django.db.models.functions import Cast, Length
 
 from clade.deletion import ADOPT, run_adopt_plan
@@ -288,12 +300,15 @@ def on_cladenode_delete(sender, instance, **kwargs) -> None:
 
     Chosen by the ``on_delete`` of the parent foreign key (#114):
 
-    - ``CASCADE``: no descendant survives; nothing to do.
+    - ``CASCADE``, ``PROTECT``, ``RESTRICT``: no descendant survives the
+      deletion (``PROTECT`` and ``RESTRICT`` refuse one that would leave a
+      descendant behind); nothing to do (#139).
     - ``ADOPT``: run the rewrite plan built during collection, once per
       deletion (``clade.deletion``); a node without one has nothing to
       rewrite.
-    - Anything else (``SET_NULL``, ``SET(...)``, ``DO_NOTHING``): recompute
-      every descendant path, below.
+    - Anything else (``SET_NULL``, ``SET(...)``, ``DO_NOTHING``), refused by
+      ``clade.E005`` and reached only by a project that silences it:
+      recompute every descendant path, below.
 
     The generic recomputation runs after Django has updated the children's
     foreign key: their ``parent_id`` is right, their path is still the old
@@ -301,7 +316,7 @@ def on_cladenode_delete(sender, instance, **kwargs) -> None:
     each node's updated path is in the DB when its children are processed.
     """
     on_delete = sender._meta.get_field("parent").remote_field.on_delete
-    if on_delete is CASCADE:
+    if on_delete is CASCADE or on_delete is PROTECT or on_delete is RESTRICT:
         return
     if on_delete is ADOPT:
         run_adopt_plan(instance)

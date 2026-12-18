@@ -629,11 +629,16 @@ def descent(
         class Department(CladeNode):
             parent = descent(on_delete=ADOPT)
 
+    ``PROTECT`` and ``RESTRICT`` refuse to delete a node with children
+    (``RESTRICT`` accepts it when the children are deleted too).
+
     The field keeps the name ``parent``. With the defaults it deconstructs
     exactly as the field ``CladeNode`` declared up to v0.7.0.
 
     Args:
-        on_delete: ``CASCADE`` (default) or ``clade.deletion.ADOPT``.
+        on_delete: ``CASCADE`` (default), ``clade.deletion.ADOPT``,
+            ``PROTECT`` or ``RESTRICT``. Any other value is refused by the
+            check ``clade.E005``.
         related_name: Reverse accessor of the children (default
             ``"children"``).
 

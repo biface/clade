@@ -21,7 +21,8 @@
 #
 # dispatch_uid prevents duplicate connections if the app is reloaded.
 #
-# Refs: DD-005 (#5), DD-009 (#9), DD-013 (#40), DD-020 (#107), #44, #116
+# Refs: DD-005 (#5), DD-009 (#9), DD-013 (#40), DD-020 (#107), DA-021 (#133),
+#       #44, #116, #139
 # =============================================================================
 
 from django.apps import AppConfig
@@ -73,6 +74,7 @@ class CladeConfig(AppConfig):
             check_affinity_channel_uniqueness,
             check_affinity_field_types,
             check_affinity_shared_channel_consent,
+            check_parent_on_delete,
             check_path_fields,
             check_path_ordering,
         )
@@ -136,3 +138,6 @@ class CladeConfig(AppConfig):
         #    "path"), DD-020 (#116).
         register_check(check_path_fields)
         register_check(check_path_ordering)
+
+        # 6. on_delete of the parent foreign key — clade.E005 (DA-021, #139).
+        register_check(check_parent_on_delete)

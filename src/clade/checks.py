@@ -16,22 +16,29 @@
 #              not on how the field was written.
 # clade.E004   the path field is renamed but ``Meta.ordering`` still names
 #              "path", typically inherited from CladeNode.Meta (DD-020).
+# clade.E005   the ``parent`` foreign key's ``on_delete`` is not one of
+#              CASCADE, ADOPT, PROTECT, RESTRICT: clade cannot maintain the
+#              paths for any other value, Django 6.1's DB_* options
+#              included (DA-021).
 #
 # All checks fail (or warn) at `manage.py check` / CI startup — never
 # silently at write time or from instance data. Registered from
 # CladeConfig.ready() via django.core.checks.register().
 #
 # Refs: DD-005 (#5, amendment: field-type allowlist), DD-018 (#88),
-#       DD-020 (#107), #116
+#       DD-020 (#107), DA-021 (#133), #116, #139
 # =============================================================================
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, cast
 
 from django.core.checks import Error, Warning
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
 from django.db import models
+
+from clade.deletion import ADOPT
 
 if TYPE_CHECKING:
     from clade.affinity import AffinityRule
@@ -393,6 +400,78 @@ def check_path_ordering(app_configs, **kwargs):
                 ),
                 obj=model,
                 id="clade.E004",
+            )
+        )
+    return errors
+
+
+# =============================================================================
+# on_delete of the parent foreign key (DA-021, #139)
+# =============================================================================
+
+# Allowlist, compared by identity: CASCADE leaves no descendant, ADOPT
+# rewrites the paths it changes, PROTECT and RESTRICT refuse a deletion
+# that would leave a descendant behind. Every other value, Django's DB_*
+# options included, is refused, whatever the Django release.
+_ACCEPTED_ON_DELETE = (models.CASCADE, ADOPT, models.PROTECT, models.RESTRICT)
+_ACCEPTED_ON_DELETE_NAMES = "CASCADE, ADOPT, PROTECT or RESTRICT"
+
+
+def _on_delete_name(on_delete) -> str:
+    """Name an ``on_delete`` value as it is written in a model.
+
+    ``SET(...)`` returns a new function on each call; its ``deconstruct``
+    gives the written form, ``SET(None)`` for instance.
+    """
+    deconstruct = getattr(on_delete, "deconstruct", None)
+    if callable(deconstruct):
+        path, args, _kwargs = cast(
+            "tuple[str, Sequence[object], dict[str, object]]", deconstruct()
+        )
+        name = path.rpartition(".")[2]
+        return f"{name}({', '.join(map(repr, args))})" if args else name
+    return getattr(on_delete, "__name__", repr(on_delete))
+
+
+def check_parent_on_delete(app_configs, **kwargs):
+    """clade.E005 — the ``parent`` foreign key's ``on_delete`` is accepted.
+
+    clade maintains the paths for ``CASCADE``, ``ADOPT``, ``PROTECT`` and
+    ``RESTRICT`` only. ``SET_NULL``, ``SET_DEFAULT``, ``SET(...)`` and
+    ``DO_NOTHING`` would leave paths to recompute row by row or stale, and
+    the ``DB_*`` options run in the database, without the signals clade
+    relies on.
+
+    A ``parent`` that is missing or is not a ``ForeignKey`` is left to
+    ``clade.W001``.
+    """
+    errors: list[Error] = []
+    for model in _iter_cladenode_models():
+        meta = model._meta  # type: ignore[reportAttributeAccessIssue]
+        try:
+            field = meta.get_field("parent")
+        except FieldDoesNotExist:
+            continue
+        remote = field.remote_field
+        if not isinstance(field, models.ForeignKey) or remote is None:
+            continue
+        # A ForeignKey's remote field is a ManyToOneRel, which carries
+        # on_delete; django-stubs types it as the ForeignObject base.
+        on_delete = getattr(remote, "on_delete", None)
+        if any(on_delete is accepted for accepted in _ACCEPTED_ON_DELETE):
+            continue
+        label = meta.label
+        errors.append(
+            Error(
+                f"{label}.parent is declared with "
+                f"on_delete={_on_delete_name(on_delete)}, for which clade "
+                "cannot maintain the paths.",
+                hint=(
+                    f"Use {_ACCEPTED_ON_DELETE_NAMES}: "
+                    "parent = descent(on_delete=...) (clade.fields.descent)."
+                ),
+                obj=model,
+                id="clade.E005",
             )
         )
     return errors
