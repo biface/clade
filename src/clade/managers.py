@@ -2,8 +2,8 @@
 # clade/managers.py — Hierarchy query methods for CladeNode.
 #
 # NodeQuerySet   Custom QuerySet with hierarchy traversal methods.
-#                All methods return QuerySets (unordered by default).
-#                Callers apply .order_by(field_name) when order matters.
+#                All methods return QuerySets in the model's Meta.ordering
+#                (by path, from CladeNode, unless a subclass changes it).
 #
 # NodeManager    Manager that exposes NodeQuerySet methods at class level.
 #
@@ -156,8 +156,9 @@ class NodeQuerySet(models.QuerySet[_N], Generic[_N]):
         On other backends, builds a Python list of ancestor paths and
         issues a single ``IN`` query.
 
-        Returns an **unordered** QuerySet; call ``.order_by(field_name)``
-        for root-first ordering.
+        The QuerySet follows the model's ``Meta.ordering``: by path, root
+        first, as set by ``CladeNode`` unless a subclass changes it. Call
+        ``.order_by()`` for another order.
 
         Returns an empty QuerySet for root nodes (no ancestors).
         """
@@ -184,8 +185,9 @@ class NodeQuerySet(models.QuerySet[_N], Generic[_N]):
         PostgreSQL, an index-friendly range on the path elsewhere — single
         SQL statement on every backend (#125).
 
-        Returns an **unordered** QuerySet; call ``.order_by(field_name)``
-        for depth-first ordering.
+        The QuerySet follows the model's ``Meta.ordering``: by path, depth
+        first, as set by ``CladeNode`` unless a subclass changes it. Call
+        ``.order_by()`` for another order.
 
         Returns an empty QuerySet for leaf nodes.
         """
@@ -350,29 +352,37 @@ class NodeManager(
     """Manager that surfaces NodeQuerySet methods at the class level."""
 
     def get_queryset(self) -> NodeQuerySet[_N]:
+        """Return a ``NodeQuerySet`` on the manager's model and database."""
         return NodeQuerySet(self.model, using=self._db)
 
     # Proxy methods — enable ConcreteModel.objects.ancestors_of(node)
 
     def ancestors_of(self, node: _N) -> NodeQuerySet[_N]:
+        """Shortcut for ``get_queryset().ancestors_of()``."""
         return self.get_queryset().ancestors_of(node)
 
     def descendants_of(self, node: _N) -> NodeQuerySet[_N]:
+        """Shortcut for ``get_queryset().descendants_of()``."""
         return self.get_queryset().descendants_of(node)
 
     def siblings_of(self, node: _N) -> NodeQuerySet[_N]:
+        """Shortcut for ``get_queryset().siblings_of()``."""
         return self.get_queryset().siblings_of(node)
 
     def root_of(self, node: _N) -> NodeQuerySet[_N]:
+        """Shortcut for ``get_queryset().root_of()``."""
         return self.get_queryset().root_of(node)
 
     def piblings_of(self, node: _N) -> NodeQuerySet[_N]:
+        """Shortcut for ``get_queryset().piblings_of()``."""
         return self.get_queryset().piblings_of(node)
 
     def niblings_of(self, node: _N) -> NodeQuerySet[_N]:
+        """Shortcut for ``get_queryset().niblings_of()``."""
         return self.get_queryset().niblings_of(node)
 
     def cousins_of(self, node: _N, *, degree: int = 2) -> NodeQuerySet[_N]:
+        """Shortcut for ``get_queryset().cousins_of()``."""
         return self.get_queryset().cousins_of(node, degree=degree)
 
     # ── Affinity (DD-005, #70) ──────────────────────────────────────────────
@@ -381,6 +391,7 @@ class NodeManager(
     # clade/affinity.py, these are thin proxies.
 
     def affinities_of(self, node: _N, *, channel: str | None = None) -> QuerySet[Model]:
+        """Same as :func:`clade.affinity.affinities_of`."""
         from clade.affinity import affinities_of
 
         return affinities_of(node, channel=channel)
@@ -388,6 +399,7 @@ class NodeManager(
     def affinities_of_grouped(
         self, node: _N, *, channel: str | None = None
     ) -> dict[type[Model], QuerySet[Model]]:
+        """Same as :func:`clade.affinity.affinities_of_grouped`."""
         from clade.affinity import affinities_of_grouped
 
         return affinities_of_grouped(node, channel=channel)

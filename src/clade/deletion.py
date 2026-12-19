@@ -141,6 +141,8 @@ _plans: WeakKeyDictionary[Collector, dict[type[Model], _RewritePlan]] = (
 
 
 def _plan_for(collector: Collector, model: type[Model]) -> _RewritePlan:
+    """Return the rewrite plan of *model* in *collector*'s deletion,
+    created on first use."""
     by_model = _plans.setdefault(collector, {})
     if model not in by_model:
         by_model[model] = _RewritePlan(collector, model)

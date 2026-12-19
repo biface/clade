@@ -134,6 +134,7 @@ class PathReport:
 
 
 def _keys(keys: tuple[Any, ...]) -> str:
+    """The first keys of *keys*, comma-separated, for an error message."""
     shown = ", ".join(str(key) for key in keys[:_SAMPLE])
     return shown + (", ..." if len(keys) > _SAMPLE else "")
 
@@ -307,6 +308,7 @@ _Declared = tuple[type["Model"], AffinityRule, type["Model"]]
 
 
 def _content_type_id(model: type[Model]) -> int:
+    """Primary key of *model*'s ``ContentType`` (cached by Django)."""
     return ContentType.objects.get_for_model(model).pk
 
 

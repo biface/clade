@@ -179,6 +179,7 @@ class DescendantOf(Lookup):
     lookup_name = "descendant_of"
 
     def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _SQL:
+        """Compile to ``lhs <@ rhs``."""
         lhs, lhs_params = self.process_lhs(compiler, connection)
         rhs, rhs_params = self.process_rhs(compiler, connection)
         # Without django-stubs, process_lhs() and process_rhs() are untyped.
@@ -196,6 +197,7 @@ class AncestorOf(Lookup):
     lookup_name = "ancestor_of"
 
     def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _SQL:
+        """Compile to ``lhs @> rhs``."""
         lhs, lhs_params = self.process_lhs(compiler, connection)
         rhs, rhs_params = self.process_rhs(compiler, connection)
         # Without django-stubs, process_lhs() and process_rhs() are untyped.
@@ -239,6 +241,8 @@ class DescendsFrom(Lookup):
     lookup_name = "descends_from"
 
     def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _SQL:
+        """Compile to ``<@`` and ``<>`` on PostgreSQL, to a half-open range
+        on the path elsewhere (see the comment above this class)."""
         lhs, lhs_params = self.process_lhs(compiler, connection)
         if connection.vendor == "postgresql":
             rhs, rhs_params = self.process_rhs(compiler, connection)
@@ -327,6 +331,8 @@ class ReplacePathPrefix(models.Func):
         arg_joiner: str | None = None,
         **extra_context: Any,
     ) -> _SQL:
+        """Compile the rewritten path: ``subpath()`` on PostgreSQL, a
+        substring of the path on the other backends."""
         # Func's signature, kept for type checkers. Both branches compose
         # Django expressions and compile them, whatever the backend.
         (path,) = self.get_source_expressions()
@@ -590,6 +596,8 @@ class AddPathGistIndex(Operation):
     def _ensure_not_in_transaction(
         self, schema_editor: BaseDatabaseSchemaEditor
     ) -> None:
+        """Refuse ``concurrently=True`` inside a transaction, where
+        PostgreSQL cannot build an index concurrently."""
         if self.concurrently and schema_editor.connection.in_atomic_block:
             raise NotSupportedError(
                 "AddPathGistIndex(concurrently=True) cannot run inside a "

@@ -156,6 +156,12 @@ def _check_field(
     rule: AffinityRule,
     field_owner_model: type[Model],
 ) -> list[Error]:
+    """clade.E002 for one field of a rule: its type must be allowlisted.
+
+    *field_owner_model* holds *field_name* (the declaring model for
+    ``local_field``, the target model for ``target_field``). A field that
+    does not resolve is left to other checks: no error here.
+    """
     # Without django-stubs, Model has no _meta (the metaclass sets it).
     meta = field_owner_model._meta  # type: ignore[reportAttributeAccessIssue]
     try:

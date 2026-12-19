@@ -67,6 +67,8 @@ _register_affinity_rules_meta_option()
 
 
 class CladeConfig(AppConfig):
+    """Application configuration of clade: wires signals and system checks."""
+
     name = "clade"
     # Without django-stubs, AppConfig.default_auto_field reads as a
     # cached_property.
@@ -75,6 +77,11 @@ class CladeConfig(AppConfig):
     )
 
     def ready(self) -> None:
+        """Connect the path and Affinity signals, register the system checks.
+
+        Runs once the app registry is loaded, so that every concrete
+        ``CladeNode`` subclass and every ``Meta.affinity_rules`` is known.
+        """
         from django.core.checks import register as register_check
         from django.db.models.signals import class_prepared, post_delete, post_save
 

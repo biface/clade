@@ -170,18 +170,20 @@ class CladeNode(models.Model):
     # ── Instance convenience methods (#46) ────────────────────────────────────
 
     def ancestors(self) -> NodeQuerySet[Self]:
-        """Return all ancestors as an unordered QuerySet.
+        """Return all ancestors, root first.
 
         Delegates to ``type(self).objects.ancestors_of(self)``.
-        Apply ``.order_by('path')`` for root-first ordering.
+        The QuerySet follows the model's ``Meta.ordering`` (by path, from
+        ``CladeNode``); call ``.order_by()`` for another order.
         """
         return type(self).objects.ancestors_of(self)
 
     def descendants(self) -> NodeQuerySet[Self]:
-        """Return all descendants as an unordered QuerySet.
+        """Return all descendants, depth first.
 
         Delegates to ``type(self).objects.descendants_of(self)``.
-        Apply ``.order_by('path')`` for depth-first ordering.
+        The QuerySet follows the model's ``Meta.ordering`` (by path, from
+        ``CladeNode``); call ``.order_by()`` for another order.
         """
         return type(self).objects.descendants_of(self)
 
