@@ -17,94 +17,94 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `clade.fields.lineage()` / `descent()` field factories — redeclare the
   path field with another length or name, and `parent` with another
   `on_delete` or `related_name`; the default fields are unchanged and need
-  no migration ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107), [DD-013](https://gitlab.com/open-works/clade/-/work_items/40))
+  no migration ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107), [DD-013](https://gitlab.com/open-works/clade/-/work_items/40))
 - `clade.fields.get_path_field()` — the single resolver of a model's path
   field, whatever its name; querying, path maintenance, deletion and the
-  rebuild tools go through it ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  rebuild tools go through it ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - `clade.fields.PathLengthError` (a `django.db.DataError`) — raised before
   any write when a computed path would exceed the field's `max_length`, on
-  every backend ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107), [DD-013](https://gitlab.com/open-works/clade/-/work_items/40))
+  every backend ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107), [DD-013](https://gitlab.com/open-works/clade/-/work_items/40))
 - `clade.W001` / `clade.E004` system checks — a hand-written path field or
   `parent` without its canonical attributes; a renamed path field still
-  ordered on `"path"` ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  ordered on `"path"` ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - `descends_from` lookup on the path field — the nodes strictly below a
-  path, served by the path field's index on every backend ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  path, served by the path field's index on every backend ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - `CladeNode.clean()` — reports a parent that is the node itself or one of
-  its descendants as a `ValidationError` on `parent` ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  its descendants as a `ValidationError` on `parent` ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - `clade.fields.AddPathGistIndex` — opt-in migration operation adding a
   GiST index on the path field on PostgreSQL (no SQL elsewhere); outside
-  the migration state, reversible, `concurrently=True` supported ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107),
-  [DD-015](https://gitlab.com/open-works/clade/-/work_items/51))
+  the migration state, reversible, `concurrently=True` supported ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107),
+  [DT-015](https://gitlab.com/open-works/clade/-/work_items/51))
 - `clade.rebuild_paths()` / `clade.rebuild_affinities()` — recompute the
   paths from the parent keys and the Affinity rows from the declared rules,
   writing only the difference; `check=True` reports without writing,
   `prune=True` deletes orphan Affinity rows; reports `PathReport`,
-  `AffinityReport` and `ChannelReport` in `clade.rebuild` ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107), [DD-005](https://gitlab.com/open-works/clade/-/work_items/5))
+  `AffinityReport` and `ChannelReport` in `clade.rebuild` ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107), [DD-005](https://gitlab.com/open-works/clade/-/work_items/5))
 - `manage.py clade_rebuild [--model ...] [--check] [--prune]` — the same
   tools as a command; `--check` exits with status 1 on drift, so it can run
-  in CI ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  in CI ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - Index on `Affinity` `(channel, value)` (migration `0004`) — serves the
-  read and the clean-up of a closure group ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  read and the clean-up of a closure group ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - Performance guide (`concepts/performance.md`) — measured growth of every
   operation, when to add the GiST index, the cost of Affinity groups,
-  writes that bypass `save()` ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  writes that bypass `save()` ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 
 ### Changed
 - Moving a node rewrites the paths of its whole subtree in one `UPDATE`:
   3 or 4 statements whatever the size of the subtree, instead of one per
-  node ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  node ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - `ADOPT` deletion moves the adopted children and rewrites the paths below
   them in a constant number of statements, instead of two per node;
-  `CASCADE` deletion sends one `SELECT` less per deleted node ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  `CASCADE` deletion sends one `SELECT` less per deleted node ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - `siblings_of()`, `piblings_of()` and `niblings_of()` compare `parent_id`
   and never load the parent: one statement each, none to build the
   queryset; `piblings_of()` reads its grandparent's key from the node's
-  path when that path matches the node ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  path when that path matches the node ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - `CladeNode.save()` runs inside `transaction.atomic(savepoint=False)`: a
-  failure of the path maintenance rolls back the node's own write ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  failure of the path maintenance rolls back the node's own write ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - Bulk writes and large `IN` lists are sized from the backend's own limits
-  (SQLite's parameter limit, MariaDB's `max_allowed_packet`) ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  (SQLite's parameter limit, MariaDB's `max_allowed_packet`) ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - Affinity resync on save reads a snapshot of the rule fields before the
   save: a save that changes no rule field writes no Affinity row, one that
   changes some resynchronises only the matching rules. A save therefore no
-  longer repairs rows written outside `save()` ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107), [DD-005](https://gitlab.com/open-works/clade/-/work_items/5))
+  longer repairs rows written outside `save()` ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107), [DD-005](https://gitlab.com/open-works/clade/-/work_items/5))
 - Consented pivots, shared channels and rule targets are computed once,
-  when the Affinity registry is built ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107), [DD-018](https://gitlab.com/open-works/clade/-/work_items/88))
+  when the Affinity registry is built ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107), [DD-018](https://gitlab.com/open-works/clade/-/work_items/88))
 - The Affinity closure is computed per pivot component and applied as a
   difference: derived rows still justified keep their primary keys; the
-  rows are the same as in v0.7.0 ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107), [DD-018](https://gitlab.com/open-works/clade/-/work_items/88))
+  rows are the same as in v0.7.0 ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107), [DD-018](https://gitlab.com/open-works/clade/-/work_items/88))
 
 ### Fixed
 - `ADOPT` with a multi-parent `QuerySet.delete()` re-parented every child
   under the first grandparent; each child now goes under its nearest
-  surviving ancestor ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  surviving ancestor ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - A symmetric self-referencing `AffinityRule` stored each pair twice;
   migration `0003` removes the duplicates and adds the unique constraint on
-  `(pair, channel)` ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107), [DD-005](https://gitlab.com/open-works/clade/-/work_items/5))
-- A renamed path field was not followed by the path maintenance ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  `(pair, channel)` ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107), [DD-005](https://gitlab.com/open-works/clade/-/work_items/5))
+- A renamed path field was not followed by the path maintenance ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - `CladeNode` subclasses declared after `ready()` got no path maintenance
-  ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - Moving a node under itself or one of its descendants corrupted the paths
   and created a cycle of `parent` keys; `save()` now refuses it with
-  `ValueError`, before writing anything ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  `ValueError`, before writing anything ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - An instance loaded before one of its ancestors moved left wrong paths
   when it was moved, or deleted under `ADOPT`; the stored paths are read
-  instead ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  instead ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - The roots of a forest were siblings of each other, and their families
   piblings and niblings across trees; roots now start separate families
-  ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - `save(update_fields=[...])` leaving out a rule field changed in memory
-  resynchronised the Affinity rows from the unsaved value ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  resynchronised the Affinity rows from the unsaved value ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - Equal rule values written in different forms (`Decimal("1.5")` and
   `Decimal("1.50")`, one instant in two time zones, …) were stored as
-  different strings and split a closure group ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  different strings and split a closure group ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - A large closure exceeded MariaDB's default `max_allowed_packet`; large
-  primary-key lists exceeded SQLite's variable limit ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  primary-key lists exceeded SQLite's variable limit ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - `loaddata` of a fixture listing a child before its parent stored the
   child with a root path; raw saves now keep the fixture's values and write
-  no Affinity row ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))
+  no Affinity row ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))
 - Affinity guide: MariaDB's default collation is accent-insensitive as well
-  as case-insensitive ([DD-019](https://gitlab.com/open-works/clade/-/work_items/100))
+  as case-insensitive ([DT-019](https://gitlab.com/open-works/clade/-/work_items/100))
 
 ### Upgrade notes
 - Migration `0003` deletes duplicated Affinity pairs before adding its
@@ -122,10 +122,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 References:
 * [DD-005](https://gitlab.com/open-works/clade/-/work_items/5)
 * [DD-013](https://gitlab.com/open-works/clade/-/work_items/40)
-* [DD-015](https://gitlab.com/open-works/clade/-/work_items/51)
+* [DT-015](https://gitlab.com/open-works/clade/-/work_items/51)
 * [DD-018](https://gitlab.com/open-works/clade/-/work_items/88)
-* [DD-019](https://gitlab.com/open-works/clade/-/work_items/100)
-* [DD-020](https://gitlab.com/open-works/clade/-/work_items/107)
+* [DT-019](https://gitlab.com/open-works/clade/-/work_items/100)
+* [DT-020](https://gitlab.com/open-works/clade/-/work_items/107)
 
 ---
 
@@ -134,13 +134,13 @@ References:
 ### Added
 - MariaDB as a CI-verified backend — the tree/kinship fallback path and
   Affinity now run against a real second engine, not only SQLite; no API,
-  schema or runtime change (DD-019)
+  schema or runtime change (DT-019)
 - Affinity concept guide (`concepts/affinity.md`) documents MariaDB's
   case-insensitive default collation on `Affinity.channel`/`value` and the
-  deployer-side fix (DD-019)
+  deployer-side fix (DT-019)
 
 References:
-* [DD-019](https://gitlab.com/open-works/clade/-/work_items/100)
+* [DT-019](https://gitlab.com/open-works/clade/-/work_items/100)
 
 ---
 
@@ -161,10 +161,10 @@ References:
   keeping them correct as bridging instances are saved, deleted, or change
   value (DD-018)
 - Affinity concept guide (`concepts/affinity.md`) extended with the
-  transitivity mechanism, `shared`, and `clade.E003` (DD-017, DD-018)
+  transitivity mechanism, `shared`, and `clade.E003` (DQ-017, DD-018)
 
 References:
-* [DD-017](https://gitlab.com/open-works/clade/-/work_items/78)
+* [DQ-017](https://gitlab.com/open-works/clade/-/work_items/78)
 * [DD-018](https://gitlab.com/open-works/clade/-/work_items/88)
 
 ---
@@ -187,11 +187,11 @@ References:
   otherwise need to merge querysets across more than one target model
 - Full documentation site (Sphinx + Furo + MyST-Parser): quickstart,
   core-concepts, kinship, and Affinity guides, plus an autodoc-generated
-  API reference — published on Read the Docs (DD-017)
+  API reference — published on Read the Docs (DQ-017)
 - `README.md` / `README.fr.md` Affinity usage examples
 
 ### Changed
-- CI release job promoted to Stage 2 (DD-010) — GitLab Release now created
+- CI release job promoted to Stage 2 (DT-010) — GitLab Release now created
   automatically from `CHANGELOG.md` on tag push
 
 ### Fixed
@@ -201,8 +201,9 @@ References:
 References:
 * [DD-004](https://gitlab.com/open-works/clade/-/work_items/4)
 * [DD-005](https://gitlab.com/open-works/clade/-/work_items/5)
-* [DD-010](https://gitlab.com/open-works/clade/-/work_items/31)
-* [DD-017](https://gitlab.com/open-works/clade/-/work_items/78)
+* [DT-010](https://gitlab.com/open-works/clade/-/work_items/31)
+* [DQ-017](https://gitlab.com/open-works/clade/-/work_items/78)
+
 ---
 
 ## [0.4.0] — 2026-07-07
@@ -237,21 +238,21 @@ References:
 ### Added
 - `LtreeField` — custom `CharField` subclass; returns `ltree` on PostgreSQL,
   `varchar(N)` on all other backends; registers `ancestor_of` (`@>`) and
-  `descendant_of` (`<@`) lookups (DD-015)
+  `descendant_of` (`<@`) lookups (DT-015)
 - `ConditionalAlterField` — custom migration operation; executes
-  `ALTER COLUMN … TYPE ltree` on PostgreSQL only, no-op on other backends (DD-015)
+  `ALTER COLUMN … TYPE ltree` on PostgreSQL only, no-op on other backends (DT-015)
 - `NodeQuerySet` PostgreSQL dispatch — `ancestors_of` and `descendants_of` use
   native ltree operators on PostgreSQL, `__in` / `__startswith` fallback elsewhere
 - Integration test suite — 26 parity tests SQLite vs PostgreSQL
   (`test_integration.py`, `test_hierarchy_pg_dispatch.py`)
 - `tests/settings_integration.py` — dedicated Django settings for integration tests,
   credentials injected via `CLADE_DB_*` environment variables
-- `tox -e integration` and `tox -e integration-ci` environments (DD-011)
+- `tox -e integration` and `tox -e integration-ci` environments (DQ-011)
 - CI `integration-ci` job — PostgreSQL 16 service, ltree on `template1`,
   triggered on version tags and scheduled pipelines
 
 ### Changed
-- `CladeNode.path` field type updated from `CharField` to `LtreeField` (DD-015)
+- `CladeNode.path` field type updated from `CharField` to `LtreeField` (DT-015)
 - `pyproject.toml`: `passenv` added to `integration-ci` for `CLADE_DB_*` variables
 - `.gitlab-ci.yml`: `POSTGRES_HOST_AUTH_METHOD` set to `trust`; ltree enabled on
   `template1` before Django creates the test database
@@ -265,7 +266,7 @@ References:
 ## [0.2.0] — 2026-05-14
 
 ### Added
-- `CladeNode` abstract base class with `parent` FK and `path` field (DD-012, DD-013)
+- `CladeNode` abstract base class with `parent` FK and `path` field (DA-012, DD-013)
 - `ADOPT` custom `on_delete` callable — re-parents children to grandparent on
   deletion, works with both `instance.delete()` and `QuerySet.delete()` (DD-014)
 - Path maintenance via `post_save` and `post_delete` signals, SQLite backend (DD-013)
@@ -308,8 +309,8 @@ References:
 - GitLab labels, milestones, and issue/MR templates
 - CI pipeline skeleton (lint, type, security, test)
 - `pyproject.toml` with full toolchain configuration (Ruff, Pyright, Bandit, tox, uv)
-- Design decisions DD-001 to DD-010 documented as [GitLab issues](https://gitlab.com/open-works/clade/-/issues?label_name=type%3A+decision)
-- DD-010: progressive release strategy (manual → semi-auto → fully automated)
+- Design decisions DD-001 to DT-010 documented as [GitLab issues](https://gitlab.com/open-works/clade/-/issues?label_name=type%3A+decision)
+- DT-010: progressive release strategy (manual → semi-auto → fully automated)
 - Package distributed as `django-clade` on PyPI; Django module name is `clade`
 
 ---
