@@ -15,8 +15,8 @@
 # - Hierarchy query methods   → test_hierarchy.py  (#45, #48)
 # - ADOPT deletion strategy   → test_deletion.py   (#43, #49)
 #
-# Refs: DD-012
-#   https://gitlab.com/open-works/clade/-/issues/39  (DD-012)
+# Refs: DA-012
+#   https://gitlab.com/open-works/clade/-/issues/39  (DA-012)
 #   https://gitlab.com/open-works/clade/-/issues/42  (CladeNode structure)
 #   https://gitlab.com/open-works/clade/-/issues/48  (hierarchy tests)
 #   https://gitlab.com/open-works/clade/-/issues/50  (CI workaround removal)

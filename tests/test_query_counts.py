@@ -1,5 +1,5 @@
 # =============================================================================
-# tests/test_query_counts.py — Query-count regression tests (#110, DD-020).
+# tests/test_query_counts.py — Query-count regression tests (#110, DT-020).
 #
 # Every clade write and read path is pinned to an exact number of queries.
 # The counts below are the v0.7.0 baseline, measured on the code base before
@@ -62,7 +62,7 @@
 # queries per declared rule for Affinity; their writes are batched by
 # update_batch_size() and insert_batch_size().
 #
-# Refs: DD-020 (#107), #110, #113, #114, #115, #119, #121, #122, #128, #136
+# Refs: DT-020 (#107), #110, #113, #114, #115, #119, #121, #122, #128, #136
 # =============================================================================
 
 import math

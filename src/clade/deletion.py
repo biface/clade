@@ -26,7 +26,7 @@
 #     class Department(CladeNode):
 #         parent = descent(on_delete=ADOPT)
 #
-# Refs: DD-014 (#41), DD-020 (#107), #43, #108, #114, #116, #128, #135
+# Refs: DD-014 (#41), DT-020 (#107), #43, #108, #114, #116, #128, #135
 # =============================================================================
 
 from __future__ import annotations

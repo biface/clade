@@ -21,7 +21,7 @@
 #
 # dispatch_uid prevents duplicate connections if the app is reloaded.
 #
-# Refs: DD-005 (#5), DD-009 (#9), DD-013 (#40), DD-020 (#107), DA-021 (#133),
+# Refs: DD-005 (#5), DQ-009 (#9), DD-013 (#40), DT-020 (#107), DA-021 (#133),
 #       #44, #116, #139
 # =============================================================================
 
@@ -54,7 +54,7 @@ def _register_affinity_rules_meta_option() -> None:
 
     This relies on an undocumented Django internal (the module-level
     ``DEFAULT_NAMES`` tuple, not a public API) — a known point of
-    fragility to re-verify on Django version upgrades (see DD-009
+    fragility to re-verify on Django version upgrades (see DQ-009
     progressive support matrix).
     """
     from django.db.models import options
@@ -147,7 +147,7 @@ class CladeConfig(AppConfig):
 
         # 5. Path field and parent checks — clade.W001 (canonical
         #    attributes), clade.E004 (renamed path field still ordered on
-        #    "path"), DD-020 (#116).
+        #    "path"), DT-020 (#116).
         register_check(check_path_fields)
         register_check(check_path_ordering)
 

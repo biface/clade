@@ -1,5 +1,5 @@
 # =============================================================================
-# clade/rebuild.py — Rebuild and audit tools (DD-020, #122).
+# clade/rebuild.py — Rebuild and audit tools (DT-020, #122).
 #
 # rebuild_paths(model, *, batch_size=None, check=False)
 #     Recomputes every path of a CladeNode model from the parent foreign
@@ -36,7 +36,7 @@
 # rebuild_affinities() reads each channel once, runs two queries per rule
 # (its source values and its join), then deletes and inserts in batches.
 #
-# Refs: DD-005 (#5), DD-013 (#40), DD-018 (#88), DD-020 (#107), #116, #121,
+# Refs: DD-005 (#5), DD-013 (#40), DD-018 (#88), DT-020 (#107), #116, #121,
 #       #126, #128, #129
 # =============================================================================
 

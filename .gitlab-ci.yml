@@ -22,7 +22,7 @@
 #   publish     TestPyPI (rc tags) / PyPI (final tags) / GitLab Release (final tags)
 #               after build
 #
-# Release creation (DD-010 Stage 2, activated v0.5.0): automated via
+# Release creation (DT-010 Stage 2, activated v0.5.0): automated via
 # publish:release (release-cli), reading CHANGELOG.md and running after
 # publish:pypi succeeds. Manual creation via the GitLab UI (Stage 1) is no
 # longer required for final tags.
@@ -137,7 +137,7 @@ stages:
 #
 # The docs environment (#86, formerly check:docs): sphinx-build -W, warnings
 # as errors. Verification gate only, no artifact: Read the Docs is the sole
-# publish target (DD-017); it answers the same question as RTD's own
+# publish target (DQ-017); it answers the same question as RTD's own
 # fail_on_warning: true, but pre-merge instead of post-merge.
 
 check:quality:
@@ -163,7 +163,7 @@ check:quality:
 # pytest-django reads DJANGO_SETTINGS_MODULE from pyproject.toml
 # ([tool.pytest.ini_options]). No explicit env var is required here.
 #
-# The push pipeline always uses SQLite (standard tests, see DD-011).
+# The push pipeline always uses SQLite (standard tests, see DQ-011).
 # PostgreSQL integration is handled by the dedicated integrate:postgresql job.
 #
 # The N=1000 query-count cases (pytest marker `scale`, #110) run in
@@ -239,7 +239,7 @@ test:py314-djlatest:
   script:
     - tox -e py314-djlatest
 
-# Migration validation — MR targeting staging branch only (DD-011)
+# Migration validation — MR targeting staging branch only (DQ-011)
 # Runs the full Django migration machinery (no --no-migrations).
 # Guarantees migrations are correct before reaching production.
 test:migrations:
@@ -267,7 +267,7 @@ test:migrations:
 # trust auth allows the clade_dev superuser to connect without a password.
 # postgresql-client installed in before_script (keeps python:3.12 as base image).
 #
-# Refs: DD-003 (#3), DD-011 (#32), DD-015
+# Refs: DT-003 (#3), DQ-011 (#32), DT-015
 
 integrate:postgresql:
   stage: integrate
@@ -300,7 +300,7 @@ integrate:postgresql:
   script:
     - tox -e integration-ci
 
-# MariaDB backend validation — CI ONLY (DD-019).
+# MariaDB backend validation — CI ONLY (DT-019).
 # Same trigger rules and same `needs` as integrate:postgresql (the setup is
 # shared with benchmark:mariadb through .mariadb_base). There is no
 # local counterpart on purpose: no settings_*_local module, no local tox
@@ -319,7 +319,7 @@ integrate:postgresql:
 # character set / collation: the collation is what concepts/affinity.md
 # documents as a deployer-side concern (#104).
 #
-# Refs: DD-003 (#3), DD-011 (#32), DD-019 (#100)
+# Refs: DT-003 (#3), DQ-011 (#32), DT-019 (#100)
 
 .mariadb_base:
   stage: integrate
@@ -359,7 +359,7 @@ integrate:mariadb:
   script:
     - tox -e integration-mariadb-ci
 
-# Benchmark suite on MariaDB — informative, never gating (#111, DD-020).
+# Benchmark suite on MariaDB — informative, never gating (#111, DT-020).
 # Same service and setup as integrate:mariadb (.mariadb_base). Reference
 # timings are taken locally on PostgreSQL (tox -e benchmark); this job keeps
 # the MariaDB JSON report as an artifact, read by the growth-curve script
@@ -372,7 +372,7 @@ integrate:mariadb:
 # tens of minutes, more on shared runners (hence the timeout); running it
 # on every schedule would spend the compute minutes of the namespace.
 #
-# Refs: DD-019 (#100), DD-020 (#107), #111
+# Refs: DT-019 (#100), DT-020 (#107), #111
 
 benchmark:mariadb:
   extends: .mariadb_base
@@ -397,7 +397,7 @@ benchmark:mariadb:
 # Produces coverage/coverage.xml uploaded to codecov.io.
 # after_n_builds: 1 in .codecov.yml — cover:py312 is the sole upload job.
 #
-# Refs: DD-006 (#6), DD-009 (#9)
+# Refs: DQ-006 (#6), DQ-009 (#9)
 
 cover:py312:
   extends:
@@ -561,12 +561,12 @@ publish:pypi:
     name: pypi
     url: https://pypi.org/project/django-clade/
 
-# ─── DD-010 Stage 2: automated GitLab Release (v0.5.0) ────────────────────────
+# ─── DT-010 Stage 2: automated GitLab Release (v0.5.0) ────────────────────────
 # Creates the GitLab Release automatically from CHANGELOG.md after publish:pypi
 # succeeds. Manual creation via the GitLab UI (Stage 1) is no longer needed
 # for final tags.
 #
-# CHANGELOG.md section extraction (Keep a Changelog format, DD-006/DD-010):
+# CHANGELOG.md section extraction (Keep a Changelog format, DQ-006/DT-010):
 #   "## [X.Y.Z] — YYYY-MM-DD" starts the section; the next "## [" header or a
 #   standalone "---" divider ends it. Verified against every existing section
 #   (0.0.5 → 0.4.0) before activation — no trailing separator leaks into the

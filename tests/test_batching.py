@@ -30,7 +30,7 @@
 # carries other variables besides the list needs in_chunks(reserved=...)
 # to stay within it (#135).
 #
-# Refs: DD-005 (#5), DD-014 (#41), DD-019 (#100), DD-020 (#107), #110, #114,
+# Refs: DD-005 (#5), DD-014 (#41), DT-019 (#100), DT-020 (#107), #110, #114,
 #       #122, #128, #135
 # =============================================================================
 
@@ -63,7 +63,7 @@ requires_setlimit = pytest.mark.skipif(
 )
 requires_mysql_family = pytest.mark.skipif(
     connection.vendor != "mysql",
-    reason="MariaDB-specific check — runs only in the CI-only MariaDB job (DD-019)",
+    reason="MariaDB-specific check — runs only in the CI-only MariaDB job (DT-019)",
 )
 
 DJANGO_SQLITE_VARIABLES = 999

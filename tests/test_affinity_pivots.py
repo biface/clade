@@ -16,14 +16,14 @@
 #   Rule targets  each rule's resolved target is the one it declares.
 #   No walk       a spy that delegates to AffinityRule.get_target_model()
 #                 counts no call while saves and deletes run on every kind
-#                 of rule. The models and signals are real (DD-006); only
+#                 of rule. The models and signals are real (DQ-006); only
 #                 the counter is added.
 #
 # The tables are read through the module (affinity.<name>), not imported
 # by name: before #120 only these tests fail, instead of the collection of
 # the whole module.
 #
-# Refs: DD-018 (#88), DD-020 (#107), #92, #109, #120
+# Refs: DD-018 (#88), DT-020 (#107), #92, #109, #120
 # =============================================================================
 
 import pytest

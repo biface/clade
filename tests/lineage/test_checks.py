@@ -20,7 +20,7 @@
 # the model under test, since the check functions walk every CladeNode
 # subclass still alive.
 #
-# Refs: DD-020 (#107), #116, #133 (DA-021), #139
+# Refs: DT-020 (#107), #116, #133 (DA-021), #139
 # =============================================================================
 
 import pytest

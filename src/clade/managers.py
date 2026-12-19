@@ -26,7 +26,7 @@
 # LtreeField detection
 # --------------------
 # NodeQuerySet locates the LtreeField through get_path_field(), the
-# resolver shared with the path-maintenance signals (DD-020, #116). This
+# resolver shared with the path-maintenance signals (DT-020, #116). This
 # allows CladeNode subclasses to rename the field without breaking clade.
 # Exactly one LtreeField per model is enforced at runtime.
 #
@@ -51,7 +51,7 @@
 # Generic[_N] is spelled out: without django-stubs, Django's QuerySet and
 # Manager are not generic. Both accept a subscript at runtime.
 #
-# Refs: DD-003 (#3), DD-013 (#40), DD-015, DD-016 (#56), DD-020 (#107), #45,
+# Refs: DT-003 (#3), DD-013 (#40), DT-015, DD-016 (#56), DT-020 (#107), #45,
 #       #115, #116, #131, #138, #140
 # =============================================================================
 

@@ -59,7 +59,7 @@
 # rule field writes no Affinity row: rows broken by writes that bypass
 # save() are repaired by the rebuild tools (#122), not by a resave.
 #
-# Refs: DD-004 (#4), DD-005 (#5, amended 2026-08 — allowlist), DD-020 (#107),
+# Refs: DD-004 (#4), DD-005 (#5, amended 2026-08 — allowlist), DT-020 (#107),
 #       #66, #109, #119, #120, #121, #122, #128, #129, #138
 # =============================================================================
 
@@ -280,7 +280,7 @@ class Affinity(models.Model):
             ),
             # The closure reads, clears and lists one (channel, value) group
             # at a time (DD-018); the side indexes start with a content type
-            # and cannot serve it (DD-020, #118).
+            # and cannot serve it (DT-020, #118).
             models.Index(
                 fields=["channel", "value"],
                 name="clade_affin_channel_value_idx",
@@ -475,7 +475,7 @@ def register_affinity_signals() -> None:
 # query, none for a new instance or when update_fields names no rule
 # field) and keeps them on the instance; post_save compares them with the
 # saved values and resynchronises only the rules whose field changed
-# (#119, DD-020). A changed rule keeps DD-005's delete-then-recreate for
+# (#119, DT-020). A changed rule keeps DD-005's delete-then-recreate for
 # its (instance, channel) scope; an unchanged one is left alone. Without
 # a snapshot (a new instance, a row that was not found), every rule is
 # resynchronised, as before v0.8.0.

@@ -6,7 +6,7 @@
 # GitLab job ``integrate:mariadb`` (tox environment ``integration-mariadb-ci``).
 # There is deliberately no ``_local`` counterpart and no local tox
 # environment: MariaDB is verified in CI, not on contributors' machines
-# (DD-019). For the PostgreSQL equivalent, see ``settings_integration.py``.
+# (DT-019). For the PostgreSQL equivalent, see ``settings_integration.py``.
 #
 # The same integration modules run here as on PostgreSQL
 # (``pytest -m integration``); the checks that assert PostgreSQL-specific
@@ -26,12 +26,12 @@
 # The test database is created with an explicit utf8mb4 charset, so the run
 # does not depend on the server's default charset. The collation is left at
 # the server default on purpose: clade sets no ``db_collation`` anywhere
-# (DD-019), so the suite should see what a typical deployment sees. The
+# (DT-019), so the suite should see what a typical deployment sees. The
 # resulting case-insensitive matching on ``Affinity.channel``/``value`` is a
 # documented limitation (concepts/affinity.md), not something these tests
 # work around.
 #
-# Refs: DD-003 (#3), DD-011 (#32), DD-019 (#100)
+# Refs: DT-003 (#3), DQ-011 (#32), DT-019 (#100)
 # =============================================================================
 
 import os

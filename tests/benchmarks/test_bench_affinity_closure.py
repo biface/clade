@@ -1,6 +1,6 @@
 # =============================================================================
 # tests/benchmarks/test_bench_affinity_closure.py — shared=True closure
-# component (#111, DD-018, DD-020).
+# component (#111, DD-018, DT-020).
 #
 # n BenchMembers and one BenchPartner (the consented pivot) sharing a value
 # under `bench_shared`: n direct rows and n(n-1)/2 derived rows once closed.
@@ -16,7 +16,7 @@
 #           component's rows were deleted (untimed), `check_affinities` on
 #           the closed component.
 #
-# Built through real saves only (DD-006). Members first, partner last: a
+# Built through real saves only (DQ-006). Members first, partner last: a
 # component built member by member would recompute the whole group at
 # every save, O(n**3) rows written for one fixture; this order needs one
 # closure (none for `open`).
@@ -29,7 +29,7 @@
 # component the audit (a read) is measured first, then the writes, the
 # rebuild (the whole component rewritten) last.
 #
-# Refs: DD-018 (#88), DD-020 (#107), DD-006 (#6), #111, #122, #132
+# Refs: DD-018 (#88), DT-020 (#107), DQ-006 (#6), #111, #122, #132
 # =============================================================================
 
 from __future__ import annotations

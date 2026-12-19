@@ -96,7 +96,7 @@ grow with N sends the same number at N = 10 and N = 1,000.
 ## Integration tests
 
 Integration tests run against a real PostgreSQL instance with the `ltree`
-extension. They are run locally only until v1.0.0 (DD-011).
+extension. They are run locally only until v1.0.0 (DQ-011).
 
 ### PostgreSQL setup
 
@@ -168,7 +168,7 @@ CLADE_DB_PASSWORD=your_password tox -e integration-ci
 ```
 
 The `integration-ci` environment is used by the GitLab scheduled pipeline
-from v1.0.0 (DD-011), with `CLADE_DB_PASSWORD` declared as a masked variable
+from v1.0.0 (DQ-011), with `CLADE_DB_PASSWORD` declared as a masked variable
 in the repository settings.
 
 ---

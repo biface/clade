@@ -17,7 +17,7 @@
 # its longest descendant path, read in one query when the path grows; the
 # reparent cases also run on PostgreSQL and MariaDB.
 #
-# Refs: DD-013 (#40), DD-020 (#107), #113, #116
+# Refs: DD-013 (#40), DT-020 (#107), #113, #116
 # =============================================================================
 
 import pytest

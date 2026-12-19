@@ -10,7 +10,7 @@
 # does not do on its own, and drops the machine's host name from it: the
 # reference runs are committed to the repository (docs/benchmarks/).
 #
-# Refs: DD-020 (#107), #111, #112
+# Refs: DT-020 (#107), #111, #112
 # =============================================================================
 
 from __future__ import annotations

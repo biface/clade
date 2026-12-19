@@ -21,7 +21,7 @@
 # The same cases run on PostgreSQL and MariaDB through the integration
 # subclasses at the end of this module.
 #
-# Refs: DD-005 (#5), DD-018 (#88), DD-020 (#107), #129
+# Refs: DD-005 (#5), DD-018 (#88), DT-020 (#107), #129
 # =============================================================================
 
 import datetime

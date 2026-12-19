@@ -1,8 +1,8 @@
 # =============================================================================
 # clade/models.py — CladeNode abstract base class.
 #
-# Refs: DD-001 (#1), DD-012 (#39), DD-013 (#40), DD-015, DD-016 (#56),
-#       DD-020 (#107)
+# Refs: DD-001 (#1), DA-012 (#39), DD-013 (#40), DT-015, DD-016 (#56),
+#       DT-020 (#107)
 #   #42  model structure
 #   #45  NodeManager wiring
 #   #46  instance convenience methods

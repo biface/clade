@@ -99,7 +99,7 @@ ne doit pas croître avec N envoie le même nombre à N = 10 et N = 1 000.
 ## Tests d'intégration
 
 Les tests d'intégration s'exécutent contre une instance PostgreSQL réelle avec
-l'extension `ltree`. Ils ne tournent qu'en local jusqu'à la v1.0.0 (DD-011).
+l'extension `ltree`. Ils ne tournent qu'en local jusqu'à la v1.0.0 (DQ-011).
 
 ### Configuration PostgreSQL
 
@@ -171,7 +171,7 @@ CLADE_DB_PASSWORD=votre_mot_de_passe tox -e integration-ci
 ```
 
 L'environnement `integration-ci` est utilisé par le pipeline schedulé GitLab
-à partir de la v1.0.0 (DD-011), avec `CLADE_DB_PASSWORD` déclarée comme variable
+à partir de la v1.0.0 (DQ-011), avec `CLADE_DB_PASSWORD` déclarée comme variable
 masquée dans les paramètres du dépôt.
 
 ---

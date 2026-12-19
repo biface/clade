@@ -27,7 +27,7 @@
 #              from the models above so that the baseline and final runs
 #              of v0.8.0 measure identical models.
 #
-# Refs: DD-005 (#5), DD-012 (#39), DD-014 (#41), DD-020 (#107), #47, #49,
+# Refs: DD-005 (#5), DA-012 (#39), DD-014 (#41), DT-020 (#107), #47, #49,
 #       #109, #111, #129, #139
 # =============================================================================
 
@@ -465,7 +465,7 @@ class AffinityValueMemberAlt(CladeNode):
 
 
 # =============================================================================
-# Benchmark models (#111, DD-020).
+# Benchmark models (#111, DT-020).
 #
 # Used only by tests/benchmarks/ (marker `benchmark`). Each benchmark module
 # owns its tables for the duration of the module and empties them when it

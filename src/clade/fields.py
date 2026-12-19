@@ -40,17 +40,17 @@
 #                     the canonical ``parent`` foreign key of CladeNode. The
 #                     defaults deconstruct exactly as the fields CladeNode
 #                     declared by hand up to v0.7.0: no migration for a
-#                     model that redefines nothing (DD-020).
+#                     model that redefines nothing (DT-020).
 #
 # get_path_field()    Single resolver of a model's path field, cached per
 #                     model. Used by NodeQuerySet, the path-maintenance
 #                     signals and the checks, so that the path field may be
-#                     renamed (DD-020).
+#                     renamed (DT-020).
 #
 # PathLengthError     Raised when a computed path exceeds the path field's
-#                     max_length (DD-020).
+#                     max_length (DT-020).
 #
-# Refs: DD-003 (#3), DD-013 (#40), DD-015 (#51), DD-016 (#56), DD-020 (#107),
+# Refs: DT-003 (#3), DD-013 (#40), DT-015 (#51), DD-016 (#56), DT-020 (#107),
 #       #113, #116, #117
 # =============================================================================
 
@@ -299,7 +299,7 @@ LtreeField.register_lookup(DescendsFrom)
 #
 # Internal use only — not re-exported from clade/__init__.py.
 #
-# Refs: DD-013 (#40), DD-020 (#107), #113, #114
+# Refs: DD-013 (#40), DT-020 (#107), #113, #114
 # =============================================================================
 
 
@@ -616,7 +616,7 @@ class AddPathGistIndex(Operation):
 
 
 # =============================================================================
-# Field factories, path field resolver and path-length error (DD-020, #116).
+# Field factories, path field resolver and path-length error (DT-020, #116).
 #
 # The path length is the setting, per model, never the depth: depth capacity
 # depends on the width of the primary keys, while the database constrains

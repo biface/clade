@@ -8,17 +8,17 @@
 # Run with:
 #   tox -e integration              (local — settings_integration_local.py)
 #   tox -e integration-ci           (CI    — settings_integration.py + env var)
-#   tox -e integration-mariadb-ci   (CI only — MariaDB, DD-019)
+#   tox -e integration-mariadb-ci   (CI only — MariaDB, DT-019)
 #
 # Marker: @pytest.mark.integration
 # Requires: PostgreSQL ≥ 14 with ltree extension, clade_test database — or,
 # in the CI-only MariaDB job, a MariaDB server. The three checks in the
 # "Backend verification" section assert PostgreSQL facts (ltree) and skip
 # themselves on any other engine; everything below that section is
-# backend-neutral and runs unmodified on both (DD-019, #103).
+# backend-neutral and runs unmodified on both (DT-019, #103).
 #
-# Refs: DD-003 (#3), DD-011 (#32), DD-013 (#40), DD-015, DD-016 (#56), #63,
-#       DD-019 (#100), #103
+# Refs: DT-003 (#3), DQ-011 (#32), DD-013 (#40), DT-015, DD-016 (#56), #63,
+#       DT-019 (#100), #103
 # =============================================================================
 
 import pytest
@@ -31,11 +31,11 @@ from tests.models import SimpleNode
 # both MySQL and MariaDB — see test_mariadb_backend_active below.)
 requires_postgresql = pytest.mark.skipif(
     connection.vendor != "postgresql",
-    reason="PostgreSQL-specific check (ltree) — skipped on other backends (DD-019)",
+    reason="PostgreSQL-specific check (ltree) — skipped on other backends (DT-019)",
 )
 requires_mysql_family = pytest.mark.skipif(
     connection.vendor != "mysql",
-    reason="MariaDB-specific check — runs only in the CI-only MariaDB job (DD-019)",
+    reason="MariaDB-specific check — runs only in the CI-only MariaDB job (DT-019)",
 )
 
 # =============================================================================
@@ -157,7 +157,7 @@ def test_mariadb_backend_active(db):
     test, because it queries the server (it needs the test database, so it
     cannot be a collection-time ``skipif``). Without this test a misconfigured
     job could pass on the wrong engine now that the PostgreSQL checks skip
-    themselves (DD-019).
+    themselves (DT-019).
     """
     assert connection.vendor == "mysql"
     assert getattr(connection, "mysql_is_mariadb", False), (

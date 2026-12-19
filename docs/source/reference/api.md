@@ -1,7 +1,7 @@
 # API Reference
 
 This page is generated from source docstrings via `sphinx.ext.autodoc` and
-`sphinx.ext.napoleon` (DD-017). It documents Clade's public surface only —
+`sphinx.ext.napoleon` (DQ-017). It documents Clade's public surface only —
 internal wiring (signal registration, `django.core.checks` hooks,
 PostgreSQL-only lookup/expression classes) is deliberately left out; see the
 narrative guides ({doc}`../concepts/tree`, {doc}`../concepts/kinship`,

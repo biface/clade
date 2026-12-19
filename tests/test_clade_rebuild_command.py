@@ -8,7 +8,7 @@
 # it, the command rebuilds the paths, then the Affinity rows; orphan rows
 # are kept and reported unless --prune is given.
 #
-# Refs: DD-020 (#107), #122, #126
+# Refs: DT-020 (#107), #122, #126
 # =============================================================================
 
 from io import StringIO

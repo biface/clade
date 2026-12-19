@@ -19,7 +19,7 @@
 # Object ids are synthetic: the closure reads rows, never the nodes they
 # name.
 #
-# Refs: DD-018 (#88), DD-020 (#107), #118, #121
+# Refs: DD-018 (#88), DT-020 (#107), #118, #121
 # =============================================================================
 
 import random

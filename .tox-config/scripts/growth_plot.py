@@ -19,7 +19,7 @@
 # kept as text. Regenerating a figure from the same report gives the same
 # file, so a committed figure only changes when its data does.
 #
-# Refs: DD-020 (#107), #112, #123
+# Refs: DT-020 (#107), #112, #123
 # =============================================================================
 
 from __future__ import annotations

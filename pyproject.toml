@@ -2,12 +2,12 @@
 # pyproject.toml — django-clade
 # Single configuration file for packaging, toolchain and test orchestration.
 #
-# Toolchain: superset of ndict-tools (DD-009, amended 2026-05-13)
+# Toolchain: superset of ndict-tools (DQ-009, amended 2026-05-13)
 #   Base:   flake8, black, isort, basedpyright, bandit, tox + tox-uv, pytest-cov
 #   Django: pytest-django; tested on Django 5.2 LTS and the latest release
 #           (DQ-022, #136)
 #
-# Refs: DD-007 (SemVer), DD-008 (Django add-on), DD-009 (toolchain)
+# Refs: DQ-007 (SemVer), DT-008 (Django add-on), DQ-009 (toolchain)
 # GitLab:
 #  https://gitlab.com/open-works/clade/-/issues/7
 #  https://gitlab.com/open-works/clade/-/issues/8
@@ -92,7 +92,7 @@ dev = [
 
 # -----------------------------------------------------------------------------
 # black — code formatting
-# Refs: DD-009, #136
+# Refs: DQ-009, #136
 # -----------------------------------------------------------------------------
 [tool.black]
 target-version = ["py311", "py312", "py313", "py314"]
@@ -101,7 +101,7 @@ line-length    = 88
 
 # -----------------------------------------------------------------------------
 # isort — import sorting
-# Refs: DD-009
+# Refs: DQ-009
 # -----------------------------------------------------------------------------
 [tool.isort]
 profile                     = "black"
@@ -148,7 +148,7 @@ reportUnnecessaryTypeIgnoreComment = "error"
 
 # -----------------------------------------------------------------------------
 # Bandit — security analysis
-# Refs: DD-009
+# Refs: DQ-009
 # -----------------------------------------------------------------------------
 [tool.bandit]
 targets = ["src/clade"]
@@ -157,7 +157,7 @@ skips   = ["B101"]
 
 # -----------------------------------------------------------------------------
 # pytest — test runner
-# Refs: DD-006, DD-009, DD-011, DD-012
+# Refs: DQ-006, DQ-009, DQ-011, DA-012
 # -----------------------------------------------------------------------------
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "tests.settings"
@@ -179,7 +179,7 @@ addopts                = [
 ]
 markers = [
     "django_db: marks tests requiring database access (deselect with '-m not django_db')",
-    "integration: marks tests requiring a real database engine — PostgreSQL (DD-011) or MariaDB (CI only, DD-019)",
+    "integration: marks tests requiring a real database engine — PostgreSQL (DQ-011) or MariaDB (CI only, DT-019)",
     "scale: N=1000 query-count cases (#110) — run once, in py312 and coverage (Django 5.2 LTS); deselected in py311, py313, py314 and the djlatest environments",
     "benchmark: timing suite (#111) — tox -e benchmark (PostgreSQL, local) and benchmark-mariadb-ci (CI) only; also registered by pytest-benchmark",
 ]
@@ -187,7 +187,7 @@ markers = [
 
 # -----------------------------------------------------------------------------
 # Coverage
-# Refs: DD-006, DD-009
+# Refs: DQ-006, DQ-009
 # -----------------------------------------------------------------------------
 [tool.coverage.run]
 source = ["clade"]
@@ -211,7 +211,7 @@ exclude_lines = [
 # -----------------------------------------------------------------------------
 # tox — test orchestration
 #
-# Environment naming follows ndict-tools convention (DD-009):
+# Environment naming follows ndict-tools convention (DQ-009):
 #   Quality : basedpyright, basedpyright-nostubs, flake8, black-check,
 #             isort-check, bandit
 #   Tests   : py311, py312, py313, py314  (Django 5.2 LTS, base.django.txt)
@@ -224,7 +224,7 @@ exclude_lines = [
 #   .tox-config/scripts/test.sh       reads versions.txt
 #   .tox-config/scripts/coverage.sh   reads coverage-version.txt
 #
-# Refs: DD-006, DD-009, DD-011, #136
+# Refs: DQ-006, DQ-009, DQ-011, #136
 # -----------------------------------------------------------------------------
 [tool.tox]
 requires  = ["tox>=4", "tox-uv"]
@@ -429,13 +429,13 @@ commands            = [
 ]
 
 # =============================================================================
-# Integration tests (PostgreSQL local until v1.0.0 — DD-011; MariaDB CI-only — DD-019)
+# Integration tests (PostgreSQL local until v1.0.0 — DQ-011; MariaDB CI-only — DT-019)
 #
 # integration                — local development, credentials in settings_integration_local.py
 # integration-ci             — CI pipeline (PostgreSQL), password via CLADE_DB_PASSWORD env var
 # integration-mariadb-ci     — CI pipeline (MariaDB), CI only: no local counterpart by design
 #
-# Refs: DD-011 (#32), DD-019 (#100)
+# Refs: DQ-011 (#32), DT-019 (#100)
 # =============================================================================
 
 [tool.tox.env.integration]
@@ -460,7 +460,7 @@ commands            = [
 ]
 
 [tool.tox.env.integration-mariadb-ci]
-description         = "Integration tests — MariaDB, CI ONLY (no local counterpart, DD-019)"
+description         = "Integration tests — MariaDB, CI ONLY (no local counterpart, DT-019)"
 base_python         = "python3.12"
 deps                = ["-r {toxinidir}/.tox-config/requirements/integration-mariadb.txt"]
 setenv              = { DJANGO_SETTINGS_MODULE = "tests.settings_integration_mariadb" }
@@ -471,7 +471,7 @@ commands            = [
 ]
 
 # =============================================================================
-# Benchmarks (#111, DD-020) — timings, never gating
+# Benchmarks (#111, DT-020) — timings, never gating
 #
 # benchmark               — local PostgreSQL (settings_integration_local.py),
 #                           the reference runs of a milestone
@@ -482,7 +482,7 @@ commands            = [
 #   tox -e benchmark -- -k "flat-100-"
 #   CLADE_BENCH_BUDGET=1 tox -e benchmark      # fewer rounds, quick run
 #
-# Refs: DD-020 (#107), DD-019 (#100), #111
+# Refs: DT-020 (#107), DT-019 (#100), #111
 # =============================================================================
 
 [tool.tox.env.benchmark]
@@ -520,7 +520,7 @@ commands            = [
 ]
 
 # =============================================================================
-# Growth-curve analysis (#112, DD-020) — reads benchmark reports
+# Growth-curve analysis (#112, DT-020) — reads benchmark reports
 #
 # growth.py is standard library only and also runs as plain
 # `python .tox-config/scripts/growth.py`; this environment adds matplotlib
@@ -529,7 +529,7 @@ commands            = [
 #   tox -e growth -- .benchmarks/benchmark.json
 #   tox -e growth -- --compare BASE.json FINAL.json --output T.md --plots DIR
 #
-# Refs: DD-020 (#107), #112
+# Refs: DT-020 (#107), #112
 # =============================================================================
 
 [tool.tox.env.growth]
@@ -543,7 +543,7 @@ commands     = [
 ]
 
 # =============================================================================
-# Migration validation (staging MR only — DD-011)
+# Migration validation (staging MR only — DQ-011)
 # Runs WITHOUT --no-migrations to exercise the full migration machinery.
 # Triggered by the CI migrations job on MR → staging.
 # =============================================================================
@@ -565,7 +565,7 @@ commands    = [["pytest", "--migrations"]]
 # is the generated output -- kept isolated so _build/ can be gitignored
 # without touching the source tree.
 #
-# Refs: DD-017 (#78), #79, #86
+# Refs: DQ-017 (#78), #79, #86
 # =============================================================================
 
 [tool.tox.env.docs]

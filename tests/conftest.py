@@ -1,7 +1,7 @@
 # =============================================================================
 # tests/conftest.py — Shared fixtures for the clade test suite
 #
-# Refs: DD-006, DD-012, DD-013
+# Refs: DQ-006, DA-012, DD-013
 #   https://gitlab.com/open-works/clade/-/issues/47
 # =============================================================================
 

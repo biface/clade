@@ -10,7 +10,7 @@
 # --prune also deletes the orphan Affinity rows, which a rebuild otherwise
 # reports and keeps: run --check first to see them.
 #
-# Refs: DD-020 (#107), #122
+# Refs: DT-020 (#107), #122
 # =============================================================================
 
 from __future__ import annotations

@@ -12,10 +12,10 @@
 #              given channel (DD-018 §Guard against accidental chaining).
 #
 # clade.W001   the path field or the ``parent`` foreign key lacks an
-#              attribute clade relies on (DD-020). Judged on attributes,
+#              attribute clade relies on (DT-020). Judged on attributes,
 #              not on how the field was written.
 # clade.E004   the path field is renamed but ``Meta.ordering`` still names
-#              "path", typically inherited from CladeNode.Meta (DD-020).
+#              "path", typically inherited from CladeNode.Meta (DT-020).
 # clade.E005   the ``parent`` foreign key's ``on_delete`` is not one of
 #              CASCADE, ADOPT, PROTECT, RESTRICT: clade cannot maintain the
 #              paths for any other value, Django 6.1's DB_* options
@@ -26,7 +26,7 @@
 # CladeConfig.ready() via django.core.checks.register().
 #
 # Refs: DD-005 (#5, amendment: field-type allowlist), DD-018 (#88),
-#       DD-020 (#107), DA-021 (#133), #116, #139
+#       DT-020 (#107), DA-021 (#133), #116, #139
 # =============================================================================
 
 from __future__ import annotations
@@ -288,7 +288,7 @@ def check_affinity_shared_channel_consent(
 
 
 # =============================================================================
-# Path field and parent foreign key (DD-020, #116)
+# Path field and parent foreign key (DT-020, #116)
 # =============================================================================
 
 

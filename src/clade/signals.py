@@ -30,7 +30,7 @@
 #               removes labels from paths: no length check is needed.
 #
 # The path field is resolved by get_path_field(), never written "path" by
-# hand: a CladeNode subclass may rename it (DD-020, #116).
+# hand: a CladeNode subclass may rename it (DT-020, #116).
 #
 # A save sent with raw=True (loaddata, fixtures) is left alone: the row is
 # stored as the fixture describes it, path included, and the parent may
@@ -44,7 +44,7 @@
 # Subtrees are selected with the descends_from lookup, served by the path
 # field's index on every backend (#125).
 #
-# Refs: DD-013 (#40), DD-014 (#41), DD-020 (#107), DA-021 (#133), #44, #113,
+# Refs: DD-013 (#40), DD-014 (#41), DT-020 (#107), DA-021 (#133), #44, #113,
 #       #114, #116, #122, #125, #126, #139
 # =============================================================================
 
