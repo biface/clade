@@ -172,8 +172,10 @@ class LtreeField(models.CharField):
 class DescendantOf(Lookup):
     """PostgreSQL ltree lookup: path <@ rhs (path is rhs or below it).
 
-    Inclusive and PostgreSQL only. Since v0.8.0, clade's own subtree
-    filters use the portable, strict ``descends_from`` lookup instead.
+    Implements the public lookup name ``descendant_of``; the class itself
+    is internal (DA-021). Inclusive and PostgreSQL only. Since v0.8.0,
+    clade's own subtree filters use the portable, strict ``descends_from``
+    lookup instead.
     """
 
     lookup_name = "descendant_of"
@@ -188,10 +190,11 @@ class DescendantOf(Lookup):
 
 
 class AncestorOf(Lookup):
-    """PostgreSQL ltree lookup: path @> rhs (path is ancestor of rhs).
+    """PostgreSQL ltree lookup: path @> rhs (path is rhs or above it).
 
-    Used by ``NodeQuerySet.ancestors_of()`` on PostgreSQL only.
-    Never call this lookup directly — use ``NodeQuerySet`` instead.
+    Implements the public lookup name ``ancestor_of``; the class itself is
+    internal (DA-021). Inclusive and PostgreSQL only; used by
+    ``NodeQuerySet.ancestors_of()`` on PostgreSQL.
     """
 
     lookup_name = "ancestor_of"
@@ -226,6 +229,8 @@ class AncestorOf(Lookup):
 
 class DescendsFrom(Lookup):
     """Lookup ``descends_from``: the path lies strictly below *rhs*.
+
+    The lookup name is public; the class itself is internal (DA-021).
 
     Portable across backends and served by the path field's index. The
     right-hand side is a path (``"1.2"``) or an expression yielding one

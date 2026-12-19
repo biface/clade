@@ -245,7 +245,8 @@ field keeps its name.
 
 ### System checks
 
-Two checks run with `manage.py check`:
+Two checks run with `manage.py check` on the path field and `parent`
+({doc}`../reference/checks` lists every check of clade):
 
 - **`clade.W001`** (warning) — the path field lacks `blank=True`,
   `editable=False` or `db_index=True`, or `parent` is not a nullable,

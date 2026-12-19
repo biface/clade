@@ -1050,7 +1050,7 @@ def _close_one_value(channel: str, value: str, pivot_content_type_ids: set[int])
 
 
 def _values_for_instances(instances: Iterable[Model], channel: str) -> set[str]:
-    """Distinct ``value``s that *instances* currently participate in
+    """Distinct ``value`` strings that *instances* currently participate in
     under *channel* (direct or derived rows, either side)."""
     values: set[str] = set()
     for instance in instances:

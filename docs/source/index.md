@@ -14,6 +14,9 @@ concepts/kinship
 concepts/affinity
 concepts/performance
 reference/api
+reference/checks
+reference/compatibility
+reference/internals
 ```
 
 ## What it does
@@ -33,4 +36,5 @@ share attribute values without any hierarchical link between them.
 pip install django-clade
 ```
 
-See {doc}`quickstart` to get started.
+clade supports Python 3.11 and later, Django 5.2 LTS and later: see
+{doc}`reference/compatibility`. See {doc}`quickstart` to get started.

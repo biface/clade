@@ -228,6 +228,9 @@ that a channel maps to exactly one partner model.
 
 ## Constraints
 
+The system checks named below are gathered, with how to silence them, in
+{doc}`../reference/checks`.
+
 - **`local_field`/`target_field` must be scalar**, drawn from an explicit
   allowlist (`CharField`, `TextField`, `SlugField`, `EmailField`,
   `URLField`, `GenericIPAddressField`, `UUIDField`, integer variants,
