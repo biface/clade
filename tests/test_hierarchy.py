@@ -12,7 +12,7 @@
 #     │   └── E
 #     └── C
 #
-# Refs: DD-002 (#2), DD-013 (#40), #45, #46, #48
+# Refs: DD-002 (#2), DD-013 (#40), #45, #46, #48, #138, #141
 # =============================================================================
 
 import pytest
@@ -43,6 +43,13 @@ class TestAncestors:
         ordered = list(SimpleNode.objects.ancestors_of(tree["G"]).order_by("path"))
         assert ordered == [tree["A"], tree["B"], tree["D"]]
 
+    def test_ancestors_follow_meta_ordering(self, tree):
+        """Without order_by(), ancestors come root first: CladeNode's
+        Meta.ordering by path applies (#138, docstring fixed in #141)."""
+        expected = [tree["A"], tree["B"], tree["D"]]
+        assert list(SimpleNode.objects.ancestors_of(tree["G"])) == expected
+        assert list(tree["G"].ancestors()) == expected
+
     def test_instance_ancestors_delegates(self, tree):
         """node.ancestors() returns same QuerySet as ancestors_of(node)."""
         qs_manager = set(SimpleNode.objects.ancestors_of(tree["G"]))
@@ -72,6 +79,13 @@ class TestDescendants:
         """descendants_of does not include nodes outside the subtree."""
         result = SimpleNode.objects.descendants_of(tree["B"])
         assert tree["C"] not in result
+
+    def test_descendants_follow_meta_ordering(self, tree):
+        """Without order_by(), descendants come depth first: CladeNode's
+        Meta.ordering by path applies (#138, docstring fixed in #141)."""
+        expected = [tree["D"], tree["G"], tree["E"]]
+        assert list(SimpleNode.objects.descendants_of(tree["B"])) == expected
+        assert list(tree["B"].descendants()) == expected
 
     def test_instance_descendants_delegates(self, tree):
         """node.descendants() returns same QuerySet as descendants_of(node)."""
