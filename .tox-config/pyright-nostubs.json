@@ -2,13 +2,17 @@
 //
 // Inherits [tool.basedpyright] from pyproject.toml, in standard mode: without
 // the stubs Django is untyped and strict mode would report every use of it.
-// The strict list is emptied for the same reason. extraPaths keeps clade
-// resolving from src/: paths here are relative to this file.
+// The `# type: ignore[<rule>]` comments are written for this run alone, so
+// it honours them; the `# pyright: ignore[<rule>]` written for the run with
+// the stubs may be unneeded here, so stale ignores are not reported.
+// extraPaths keeps clade resolving from src/: paths here are relative to
+// this file.
 //
 // Refs: DA-021 (#133), #140
 {
     "extends": "../pyproject.toml",
     "extraPaths": ["../src"],
     "typeCheckingMode": "standard",
-    "strict": []
+    "enableTypeIgnoreComments": true,
+    "reportUnnecessaryTypeIgnoreComment": "none"
 }

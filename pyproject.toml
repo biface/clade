@@ -118,45 +118,32 @@ ensure_newline_before_comments = true
 # basedpyright — type checking
 #
 # Two runs, both blocking (#140):
-#   - with django-stubs (tox -e basedpyright): the reference run. DA-021
-#     asks for strict mode on src/clade, migrations excluded. Strict mode
-#     is reached module by module: a module joins the `strict` list once
-#     annotated; the last step sets typeCheckingMode to "strict" and drops
-#     the list.
+#   - with django-stubs (tox -e basedpyright): the reference run, strict
+#     mode on src/clade, migrations excluded (DA-021).
 #   - without django-stubs (tox -e basedpyright-nostubs): standard mode,
 #     through .tox-config/pyright-nostubs.json. Without the stubs Django is
 #     untyped, so every use of it is Unknown in strict mode; standard mode
 #     still catches clade code that depends on a name only the stubs know.
 #
 # Two forms of ignore, one per run, each with a comment saying why:
-#   - `# pyright: ignore[<rule>]`: a gap in django-stubs, for the run with
-#     the stubs; reportUnnecessaryTypeIgnoreComment flags it once stale.
+#   - `# pyright: ignore[<rule>]`: a gap in django-stubs, or a rule clade
+#     sets aside at one line, for the run with the stubs;
+#     reportUnnecessaryTypeIgnoreComment flags it once stale.
 #   - `# type: ignore[<rule>]`: Django read without stubs, for the run
 #     without them only; the run with the stubs disregards these comments
-#     (enableTypeIgnoreComments = false, set with the last step).
+#     (enableTypeIgnoreComments = false).
 #
 # Refs: DQ-009, DA-021 (#133), #140
 # -----------------------------------------------------------------------------
 [tool.basedpyright]
 include               = ["src/clade"]
+exclude               = ["src/clade/migrations"]
 pythonVersion         = "3.11"
-typeCheckingMode      = "standard"
-strict                = [
-    "src/clade/_batching.py",
-    "src/clade/_discovery.py",
-    "src/clade/affinity.py",
-    "src/clade/apps.py",
-    "src/clade/checks.py",
-    "src/clade/deletion.py",
-    "src/clade/fields.py",
-    "src/clade/management/commands/clade_rebuild.py",
-    "src/clade/managers.py",
-    "src/clade/models.py",
-    "src/clade/rebuild.py",
-    "src/clade/signals.py",
-]
+typeCheckingMode      = "strict"
 reportMissingImports  = true
 reportMissingTypeStubs = false
+enableTypeIgnoreComments = false
+reportUnnecessaryTypeIgnoreComment = "error"
 
 
 # -----------------------------------------------------------------------------
