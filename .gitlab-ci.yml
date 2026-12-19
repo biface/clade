@@ -133,7 +133,7 @@ stages:
 # container and one tox setup instead of six. tox runs each environment
 # even after a failure and prints the result of each, so the summary still
 # names the failing tool. Tool names mirror the ndict-tools tox environment
-# names exactly.
+# names exactly. interrogate (#141) gates docstring coverage at 100 %.
 #
 # The docs environment (#86, formerly check:docs): sphinx-build -W, warnings
 # as errors. Verification gate only, no artifact: Read the Docs is the sole
@@ -146,7 +146,7 @@ check:quality:
     - .rules_on_push
   stage: check
   script:
-    - tox -e basedpyright,basedpyright-nostubs,flake8,black-check,isort-check,bandit,docs
+    - tox -e basedpyright,basedpyright-nostubs,flake8,black-check,isort-check,bandit,interrogate,docs
   artifacts:
     name: "flake8-report-$CI_COMMIT_SHORT_SHA"
     when: always

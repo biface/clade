@@ -3,7 +3,8 @@
 # Single configuration file for packaging, toolchain and test orchestration.
 #
 # Toolchain: superset of ndict-tools (DQ-009, amended 2026-05-13)
-#   Base:   flake8, black, isort, basedpyright, bandit, tox + tox-uv, pytest-cov
+#   Base:   flake8, black, isort, basedpyright, bandit, interrogate (#141),
+#           tox + tox-uv, pytest-cov
 #   Django: pytest-django; tested on Django 5.2 LTS and the latest release
 #           (DQ-022, #136)
 #
@@ -147,6 +148,30 @@ reportUnnecessaryTypeIgnoreComment = "error"
 
 
 # -----------------------------------------------------------------------------
+# interrogate — docstring coverage, 100 % (DQ-022, #141)
+#
+# Counted: every class, function and method of src/clade, private ones
+# included. Not counted: migrations, __init__ methods, special methods,
+# nested functions, nested classes (Model.Meta: options read by Django,
+# documented by Django) and modules: the header of every file of the
+# repository, tests included, is a comment block, not a module docstring.
+# -vv with omit-covered-files lists only the objects that lack one.
+#
+# Refs: DQ-022 (#134), DQ-017 (#78), DQ-009 (#9), #141
+# -----------------------------------------------------------------------------
+[tool.interrogate]
+fail-under              = 100
+exclude                 = ["src/clade/migrations"]
+ignore-init-method      = true
+ignore-magic            = true
+ignore-nested-functions = true
+ignore-nested-classes   = true
+ignore-module           = true
+omit-covered-files      = true
+verbose                 = 2
+
+
+# -----------------------------------------------------------------------------
 # Bandit — security analysis
 # Refs: DQ-009
 # -----------------------------------------------------------------------------
@@ -213,7 +238,7 @@ exclude_lines = [
 #
 # Environment naming follows ndict-tools convention (DQ-009):
 #   Quality : basedpyright, basedpyright-nostubs, flake8, black-check,
-#             isort-check, bandit
+#             isort-check, bandit, interrogate (#141)
 #   Tests   : py311, py312, py313, py314  (Django 5.2 LTS, base.django.txt)
 #   djlatest: py312-djlatest, py313-djlatest, py314-djlatest  (latest Django
 #             release, base.djlatest.txt) — since v0.9.0 (DQ-022, #136)
@@ -236,6 +261,7 @@ env_list  = [
     "black-check",
     "isort-check",
     "bandit",
+    "interrogate",
     # Tests — Django 5.2 LTS (py314 from v0.8.0, Django >= 5.2.8)
     "py311",
     "py312",
@@ -321,6 +347,15 @@ deps                = ["-r {toxinidir}/.tox-config/requirements/security.txt"]
 allowlist_externals = ["bandit"]
 commands            = [
     ["bandit", "-c", "pyproject.toml", "-r", "src/clade"],
+]
+
+[tool.tox.env.interrogate]
+description         = "interrogate — docstring coverage, 100 % (#141)"
+deps                = ["-r {toxinidir}/.tox-config/requirements/docstring.txt"]
+allowlist_externals = ["interrogate"]
+commands            = [
+    # Settings in [tool.interrogate].
+    ["interrogate", "src/clade"],
 ]
 
 # =============================================================================
@@ -582,7 +617,8 @@ commands    = [["sphinx-build", "-b", "html", "docs/source", "docs/_build/html",
 [tool.tox.env.pre-push]
 description         = "Full local workflow before push (format + quality + tests + coverage)"
 deps                = ["-r {toxinidir}/.tox-config/requirements/full.django.txt"]
-allowlist_externals = ["black", "isort", "bash", "basedpyright", "flake8", "bandit", "tox"]
+allowlist_externals = ["black", "isort", "bash", "basedpyright", "flake8", "bandit",
+                       "interrogate", "tox"]
 passenv             = ["HOME", "USER"]
 commands            = [
     # 1. Auto-format
@@ -606,8 +642,10 @@ commands            = [
     ["isort", "--check-only", "--diff", "src/", "tests/"],
     # 5. Security
     ["bandit", "-c", "pyproject.toml", "-r", "src/clade"],
-    # 6. Tests (all Python versions, sequential)
+    # 6. Docstring coverage, 100 % (#141)
+    ["interrogate", "src/clade"],
+    # 7. Tests (all Python versions, sequential)
     ["bash", "{toxinidir}/.tox-config/scripts/test.sh"],
-    # 7. Coverage report
+    # 8. Coverage report
     ["bash", "{toxinidir}/.tox-config/scripts/coverage.sh"],
 ]

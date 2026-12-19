@@ -2,6 +2,7 @@ bandit
 basedpyright
 black
 flake8
+interrogate
 isort
 pytest
 pytest-cov
