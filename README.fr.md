@@ -6,8 +6,15 @@
 
 [![statut pipeline](https://gitlab.com/open-works/clade/badges/main/pipeline.svg)](https://gitlab.com/open-works/clade/-/pipelines)
 [![couverture](https://codecov.io/gl/open-works/clade/branch/main/graph/badge.svg)](https://codecov.io/gl/open-works/clade)
+[![documentation](https://readthedocs.org/projects/clade/badge/?version=latest)](https://clade.readthedocs.io/en/latest/)
 [![PyPI](https://img.shields.io/pypi/v/django-clade)](https://pypi.org/project/django-clade/)
+[![Python](https://img.shields.io/pypi/pyversions/django-clade)](https://pypi.org/project/django-clade/)
+[![Django](https://img.shields.io/pypi/frameworkversions/django/django-clade)](https://pypi.org/project/django-clade/)
+[![typé](https://img.shields.io/badge/typing-typed-blue)](https://clade.readthedocs.io/en/latest/reference/api.html#typing)
+[![Publié sur Django Packages](https://img.shields.io/badge/Published%20on-Django%20Packages-0c3c26)](https://djangopackages.org/packages/p/clade/)
 [![Licence](https://img.shields.io/badge/licence-Apache%202.0-blue.svg)](LICENSE.txt)
+
+**Documentation (en anglais) :** <https://clade.readthedocs.io/en/latest/>
 
 ---
 
@@ -283,8 +290,13 @@ GiST, le coût des groupes d'Affinité et les notes de mise à jour vers 0.8.0.
 
 ## Prérequis
 
-- Python 3.10+
-- Django 5.2+
+- Python 3.11+
+- Django 5.2 LTS ou plus récent ; la dernière version de Django est testée
+  aussi
+
+Le [tableau de support](https://clade.readthedocs.io/en/latest/reference/compatibility.html) donne les dates
+de fin et ce que recouvrent « supporté » et « testé », avec la politique de
+dépréciation.
 
 ---
 

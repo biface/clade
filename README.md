@@ -5,8 +5,15 @@
 
 [![pipeline status](https://gitlab.com/open-works/clade/badges/main/pipeline.svg)](https://gitlab.com/open-works/clade/-/pipelines)
 [![coverage](https://codecov.io/gl/open-works/clade/branch/main/graph/badge.svg)](https://codecov.io/gl/open-works/clade)
+[![documentation](https://readthedocs.org/projects/clade/badge/?version=latest)](https://clade.readthedocs.io/en/latest/)
 [![PyPI](https://img.shields.io/pypi/v/django-clade)](https://pypi.org/project/django-clade/)
+[![Python](https://img.shields.io/pypi/pyversions/django-clade)](https://pypi.org/project/django-clade/)
+[![Django](https://img.shields.io/pypi/frameworkversions/django/django-clade)](https://pypi.org/project/django-clade/)
+[![typed](https://img.shields.io/badge/typing-typed-blue)](https://clade.readthedocs.io/en/latest/reference/api.html#typing)
+[![Published on Django Packages](https://img.shields.io/badge/Published%20on-Django%20Packages-0c3c26)](https://djangopackages.org/packages/p/clade/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE.txt)
+
+**Documentation:** <https://clade.readthedocs.io/en/latest/>
 
 ---
 
@@ -271,8 +278,11 @@ the cost of Affinity groups, and the upgrade notes for 0.8.0.
 
 ## Requirements
 
-- Python 3.10+
-- Django 5.2+
+- Python 3.11+
+- Django 5.2 LTS or later; the latest feature release is tested too
+
+The [support table](https://clade.readthedocs.io/en/latest/reference/compatibility.html) gives the end
+dates and what "supported" and "tested" mean, with the deprecation policy.
 
 ---
 

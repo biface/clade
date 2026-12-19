@@ -69,10 +69,11 @@ dependencies = [
 ]
 
 [project.urls]
-Repository = "https://gitlab.com/open-works/clade"
-Issues     = "https://gitlab.com/open-works/clade/-/issues"
-Changelog  = "https://gitlab.com/open-works/clade/-/blob/main/CHANGELOG.md"
-Mirror     = "https://github.com/biface/clade"
+Documentation = "https://clade.readthedocs.io/en/latest/"
+Repository    = "https://gitlab.com/open-works/clade"
+Issues        = "https://gitlab.com/open-works/clade/-/issues"
+Changelog     = "https://gitlab.com/open-works/clade/-/blob/main/CHANGELOG.md"
+Mirror        = "https://github.com/biface/clade"
 
 # -----------------------------------------------------------------------------
 # black — code formatting
