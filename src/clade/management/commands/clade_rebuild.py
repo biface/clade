@@ -15,6 +15,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
+
 from django.apps import apps
 from django.core.management.base import BaseCommand, CommandError
 
@@ -23,9 +26,15 @@ from clade.fields import PathLengthError
 from clade.models import CladeNode
 from clade.rebuild import AffinityReport, PathReport, rebuild_affinities, rebuild_paths
 
+if TYPE_CHECKING:
+    from django.core.management.base import CommandParser
+    from django.db.models import Model
 
-def _label(model) -> str:
-    return model._meta.label
+
+def _label(model: type[Model]) -> str:
+    # Without django-stubs, Model has no _meta (the metaclass sets it).
+    meta = model._meta  # type: ignore[reportAttributeAccessIssue]
+    return meta.label
 
 
 class Command(BaseCommand):
@@ -34,7 +43,7 @@ class Command(BaseCommand):
         "declared rules, or check them with --check (exit status 1 on drift)."
     )
 
-    def add_arguments(self, parser) -> None:
+    def add_arguments(self, parser: CommandParser) -> None:
         parser.add_argument(
             "--model",
             action="append",
@@ -56,7 +65,14 @@ class Command(BaseCommand):
             ),
         )
 
-    def handle(self, *args, models=None, check=False, prune=False, **options):
+    def handle(
+        self,
+        *args: Any,
+        models: list[str] | None = None,
+        check: bool = False,
+        prune: bool = False,
+        **options: Any,
+    ) -> None:
         if check and prune:
             raise CommandError(
                 "--check writes nothing: it cannot be used with --prune."
@@ -88,7 +104,7 @@ class Command(BaseCommand):
             raise CommandError("Drift found.", returncode=1)
         self.stdout.write("No drift." if not drift else "Rebuilt.")
 
-    def _resolve(self, label: str):
+    def _resolve(self, label: str) -> type[CladeNode]:
         try:
             model = apps.get_model(label)
         except (LookupError, ValueError) as exc:
@@ -134,6 +150,6 @@ class Command(BaseCommand):
             )
 
 
-def _sample(keys) -> str:
+def _sample(keys: Sequence[Any]) -> str:
     shown = ", ".join(str(key) for key in keys[:10])
     return shown + (", ..." if len(keys) > 10 else "")

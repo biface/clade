@@ -31,8 +31,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import TYPE_CHECKING, cast
+from collections.abc import Iterator, Sequence
+from typing import TYPE_CHECKING, Any, cast
 
 from django.core.checks import Error, Warning
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
@@ -41,7 +41,11 @@ from django.db import models
 from clade.deletion import ADOPT
 
 if TYPE_CHECKING:
+    from django.apps import AppConfig
+    from django.db.models import Model
+
     from clade.affinity import AffinityRule
+    from clade.fields import LtreeField
 
 # Allowlist, not a blacklist (DD-005 amendment): an unrecognised or future
 # field type is rejected by default rather than silently accepted.
@@ -68,31 +72,43 @@ _ALLOWED_FIELD_TYPES: tuple[str, ...] = (
 )
 
 
-def _iter_affinity_declaring_models():
+def _label(model: type[Model]) -> str:
+    """Return *model*'s ``app_label.ModelName`` label."""
+    # Without django-stubs, Model has no _meta (the metaclass sets it).
+    meta = model._meta  # type: ignore[reportAttributeAccessIssue]
+    return meta.label
+
+
+def _iter_affinity_declaring_models() -> (
+    Iterator[tuple[type[Model], list[AffinityRule]]]
+):
     """Yield every concrete CladeNode subclass declaring affinity_rules."""
     from clade._discovery import iter_concrete_subclasses
     from clade.models import CladeNode
 
     for model in iter_concrete_subclasses(CladeNode):
+        # Without django-stubs, Model has no _meta (the metaclass sets it).
         meta = model._meta  # type: ignore[reportAttributeAccessIssue]
-        rules = getattr(meta, "affinity_rules", None)
+        rules: list[AffinityRule] | None = getattr(meta, "affinity_rules", None)
         if rules:
             yield model, rules
 
 
-def check_affinity_channel_uniqueness(app_configs, **kwargs):
+def check_affinity_channel_uniqueness(
+    app_configs: Sequence[AppConfig] | None, **kwargs: Any
+) -> list[Error]:
     """clade.E001 — channel must be unique within one model's affinity_rules.
 
     Uniqueness is per declaring model, not global: two different source
     models may reuse the same channel name (DD-005).
     """
-    errors = []
+    errors: list[Error] = []
     for model, rules in _iter_affinity_declaring_models():
         seen: dict[str, int] = {}
         for rule in rules:
             seen[rule.channel] = seen.get(rule.channel, 0) + 1
         duplicates = [channel for channel, count in seen.items() if count > 1]
-        model_label = model._meta.label  # type: ignore[reportAttributeAccessIssue]
+        model_label = _label(model)
         for channel in duplicates:
             errors.append(
                 Error(
@@ -110,7 +126,9 @@ def check_affinity_channel_uniqueness(app_configs, **kwargs):
     return errors
 
 
-def check_affinity_field_types(app_configs, **kwargs):
+def check_affinity_field_types(
+    app_configs: Sequence[AppConfig] | None, **kwargs: Any
+) -> list[Error]:
     """clade.E002 — local_field/target_field must be on the scalar allowlist.
 
     Checks both sides of every rule: the declaring model's local_field,
@@ -118,7 +136,7 @@ def check_affinity_field_types(app_configs, **kwargs):
     independently — an allowed local_field paired with a disallowed
     target_field (or vice versa) is still an error.
     """
-    errors = []
+    errors: list[Error] = []
     for model, rules in _iter_affinity_declaring_models():
         for rule in rules:
             errors.extend(_check_field(model, rule.local_field, rule, model))
@@ -132,9 +150,16 @@ def check_affinity_field_types(app_configs, **kwargs):
     return errors
 
 
-def _check_field(declaring_model, field_name, rule, field_owner_model) -> list[Error]:
+def _check_field(
+    declaring_model: type[Model],
+    field_name: str,
+    rule: AffinityRule,
+    field_owner_model: type[Model],
+) -> list[Error]:
+    # Without django-stubs, Model has no _meta (the metaclass sets it).
+    meta = field_owner_model._meta  # type: ignore[reportAttributeAccessIssue]
     try:
-        field = field_owner_model._meta.get_field(field_name)
+        field = meta.get_field(field_name)
     except Exception:
         # Unresolvable field name is out of scope for E002 — a missing/
         # misspelled field is a distinct error class, not a type error.
@@ -147,8 +172,8 @@ def _check_field(declaring_model, field_name, rule, field_owner_model) -> list[E
     return [
         Error(
             f"AffinityRule channel {rule.channel!r} on "
-            f"{declaring_model._meta.label} references "
-            f"{field_owner_model._meta.label}.{field_name}, a "
+            f"{_label(declaring_model)} references "
+            f"{meta.label}.{field_name}, a "
             f"{field_type} — not an allowed Affinity field type.",
             hint=(
                 "local_field/target_field must be one of: "
@@ -163,7 +188,7 @@ def _check_field(declaring_model, field_name, rule, field_owner_model) -> list[E
     ]
 
 
-def _iter_affinity_edges():
+def _iter_affinity_edges() -> Iterator[tuple[type[Model], type[Model], AffinityRule]]:
     """Yield ``(source_model, target_model, rule)`` for every resolvable rule.
 
     One edge per declared ``AffinityRule`` whose ``to`` resolves to a real
@@ -180,7 +205,9 @@ def _iter_affinity_edges():
             yield model, target_model, rule
 
 
-def check_affinity_shared_channel_consent(app_configs, **kwargs):
+def check_affinity_shared_channel_consent(
+    app_configs: Sequence[AppConfig] | None, **kwargs: Any
+) -> list[Error]:
     """clade.E003 — symmetric ``shared=True`` consent for channel reuse.
 
     Following declared-rule chains at closure time (DD-018) introduces a
@@ -201,13 +228,17 @@ def check_affinity_shared_channel_consent(app_configs, **kwargs):
     ``Meta.affinity_rules`` across the app registry, never from instance
     data or ``value``.
     """
-    edges_by_channel: dict[str, list[tuple[type, type, AffinityRule]]] = {}
+    edges_by_channel: dict[str, list[tuple[type[Model], type[Model], AffinityRule]]] = (
+        {}
+    )
     for source, target, rule in _iter_affinity_edges():
         edges_by_channel.setdefault(rule.channel, []).append((source, target, rule))
 
     errors: list[Error] = []
     for channel, edges in edges_by_channel.items():
-        incident: dict[type, list[tuple[type, type, AffinityRule]]] = {}
+        incident: dict[
+            type[Model], list[tuple[type[Model], type[Model], AffinityRule]]
+        ] = {}
         for edge in edges:
             source, target, _rule = edge
             incident.setdefault(source, []).append(edge)
@@ -232,9 +263,9 @@ def check_affinity_shared_channel_consent(app_configs, **kwargs):
             if not non_consenting:
                 continue
 
-            model_label = model._meta.label  # type: ignore[reportAttributeAccessIssue]
+            model_label = _label(model)
             edge_descriptions = ", ".join(
-                f"{src._meta.label}->{tgt._meta.label} (shared={rule.shared!r})"
+                f"{_label(src)}->{_label(tgt)} (shared={rule.shared!r})"
                 for src, tgt, rule in unique_edges
             )
             errors.append(
@@ -261,7 +292,7 @@ def check_affinity_shared_channel_consent(app_configs, **kwargs):
 # =============================================================================
 
 
-def _iter_cladenode_models():
+def _iter_cladenode_models() -> Iterator[type[Model]]:
     """Yield every concrete CladeNode subclass."""
     from clade._discovery import iter_concrete_subclasses
     from clade.models import CladeNode
@@ -269,7 +300,7 @@ def _iter_cladenode_models():
     yield from iter_concrete_subclasses(CladeNode)
 
 
-def _resolve_path_field(model):
+def _resolve_path_field(model: type[Model]) -> LtreeField | None:
     """Return the model's path field, or ``None`` if it cannot be resolved.
 
     A model with zero or several ``LtreeField`` raises
@@ -284,7 +315,9 @@ def _resolve_path_field(model):
         return None
 
 
-def check_path_fields(app_configs, **kwargs):
+def check_path_fields(
+    app_configs: Sequence[AppConfig] | None, **kwargs: Any
+) -> list[Warning]:
     """clade.W001 — path field and ``parent`` with their canonical attributes.
 
     clade relies on these attributes, whatever the field's length, name,
@@ -300,20 +333,20 @@ def check_path_fields(app_configs, **kwargs):
     """
     warnings: list[Warning] = []
     for model in _iter_cladenode_models():
-        label = model._meta.label  # type: ignore[reportAttributeAccessIssue]
+        label = _label(model)
 
         path_field = _resolve_path_field(model)
         if path_field is not None:
+            # db_index is set by Field.__init__ but django-stubs does not
+            # declare it: read through getattr(), as an ignore would have to
+            # name three rules (access, unknown member, unknown variable).
+            indexed: bool = getattr(path_field, "db_index")
             missing = [
                 attribute
                 for attribute, ok in (
                     ("blank=True", path_field.blank),
                     ("editable=False", not path_field.editable),
-                    # db_index is set by Field.__init__; django-stubs omits it.
-                    (
-                        "db_index=True",
-                        path_field.db_index,  # type: ignore[reportAttributeAccessIssue]
-                    ),
+                    ("db_index=True", indexed),
                 )
                 if not ok
             ]
@@ -348,16 +381,20 @@ def check_path_fields(app_configs, **kwargs):
     return warnings
 
 
-def _parent_problem(model) -> str:
+def _parent_problem(model: type[Model]) -> str:
     """Describe what makes ``model.parent`` non-canonical, or return ``""``."""
+    # Without django-stubs, Model has no _meta (the metaclass sets it).
+    meta = model._meta  # type: ignore[reportAttributeAccessIssue]
     try:
-        field = model._meta.get_field("parent")
+        field = meta.get_field("parent")
     except FieldDoesNotExist:
         return "is missing"
     if not isinstance(field, models.ForeignKey):
         return "is not a ForeignKey"
+    # A ForeignKey always has its remote field; without django-stubs it
+    # reads as optional.
     remote = field.remote_field
-    if remote is None or remote.model is not field.model:
+    if remote.model is not field.model:  # type: ignore[reportOptionalMemberAccess]
         return "is not a foreign key to the model itself"
     missing = [
         attribute
@@ -369,7 +406,9 @@ def _parent_problem(model) -> str:
     return ""
 
 
-def check_path_ordering(app_configs, **kwargs):
+def check_path_ordering(
+    app_configs: Sequence[AppConfig] | None, **kwargs: Any
+) -> list[Error]:
     """clade.E004 — a renamed path field must not be ordered on as "path".
 
     ``CladeNode.Meta.ordering`` is ``["path"]``. A model that renames the
@@ -417,7 +456,7 @@ _ACCEPTED_ON_DELETE = (models.CASCADE, ADOPT, models.PROTECT, models.RESTRICT)
 _ACCEPTED_ON_DELETE_NAMES = "CASCADE, ADOPT, PROTECT or RESTRICT"
 
 
-def _on_delete_name(on_delete) -> str:
+def _on_delete_name(on_delete: object) -> str:
     """Name an ``on_delete`` value as it is written in a model.
 
     ``SET(...)`` returns a new function on each call; its ``deconstruct``
@@ -433,7 +472,9 @@ def _on_delete_name(on_delete) -> str:
     return getattr(on_delete, "__name__", repr(on_delete))
 
 
-def check_parent_on_delete(app_configs, **kwargs):
+def check_parent_on_delete(
+    app_configs: Sequence[AppConfig] | None, **kwargs: Any
+) -> list[Error]:
     """clade.E005 — the ``parent`` foreign key's ``on_delete`` is accepted.
 
     clade maintains the paths for ``CASCADE``, ``ADOPT``, ``PROTECT`` and

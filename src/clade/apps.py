@@ -25,7 +25,14 @@
 #       #44, #116, #139
 # =============================================================================
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
 from django.apps import AppConfig
+
+if TYPE_CHECKING:
+    from django.db.models import Model
 
 
 def _register_affinity_rules_meta_option() -> None:
@@ -61,8 +68,11 @@ _register_affinity_rules_meta_option()
 
 class CladeConfig(AppConfig):
     name = "clade"
-    default_auto_field = "django.db.models.BigAutoField"  # type: ignore[assignment]
-    # django-stubs types default_auto_field as cached_property — known limitation.
+    # Without django-stubs, AppConfig.default_auto_field reads as a
+    # cached_property.
+    default_auto_field = (
+        "django.db.models.BigAutoField"  # type: ignore[reportAssignmentType]
+    )
 
     def ready(self) -> None:
         from django.core.checks import register as register_check
@@ -81,9 +91,11 @@ class CladeConfig(AppConfig):
         from clade.models import CladeNode
         from clade.signals import on_cladenode_delete, on_cladenode_save
 
-        def connect(model) -> None:
+        def connect(model: type[Model]) -> None:
             """Register path-maintenance signals for one concrete model."""
-            uid = model._meta.label  # e.g. "myapp.Department"
+            # Without django-stubs, Model has no _meta (the metaclass sets it).
+            meta = model._meta  # type: ignore[reportAttributeAccessIssue]
+            uid = meta.label  # e.g. "myapp.Department"
             post_save.connect(
                 on_cladenode_save,
                 sender=model,
@@ -97,14 +109,14 @@ class CladeConfig(AppConfig):
                 weak=False,
             )
 
-        def on_class_prepared(sender, **kwargs) -> None:
+        def on_class_prepared(sender: type[Model], **kwargs: Any) -> None:
             """Connect signals when a new CladeNode subclass is declared."""
-            if (
-                sender is not CladeNode
-                and hasattr(sender, "_meta")
-                and not sender._meta.abstract
-                and issubclass(sender, CladeNode)
-            ):
+            if sender is CladeNode or not issubclass(sender, CladeNode):
+                return
+            # A class without _meta is skipped; without django-stubs, Model
+            # declares no _meta anyway (the metaclass sets it).
+            meta = getattr(sender, "_meta", None)
+            if meta is not None and not meta.abstract:
                 connect(sender)
 
         # 1. Future subclasses (dynamic models, test factories).
