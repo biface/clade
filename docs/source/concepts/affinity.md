@@ -163,6 +163,15 @@ where neither (or only one) opts in stay exactly as direct-only as they
 were before — reusing a channel name is always safe on its own; only a
 model actually caught between two consenting rules ever needs to decide.
 
+**One field per model at a junction.** A model caught between consenting
+rules must take part in all of them through the same field. If `Project`
+were matched on `cost_center` by one rule and on `zone` by another under
+`"geo"`, a project would sit in two value groups at once, and two projects
+sharing both values could be due the same derived pair twice — a pair the
+table stores once per channel. `manage.py check` refuses such a declaration
+(error `clade.E006`): match the model on one field, or use two channel
+names.
+
 Chains aren't limited to two hops. If a third rule links `Site` onward to
 `Building` under the same channel, again with mutual `shared=True` consent,
 `Department`, `Project`, `Site`, and `Building` all end up affine with one

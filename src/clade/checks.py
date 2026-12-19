@@ -10,6 +10,10 @@
 # clade.E003   symmetric shared=True consent required to let a model
 #              act as a pivot for declared-rule graph closure under a
 #              given channel (DD-018 §Guard against accidental chaining).
+# clade.E006   a model at a consenting junction of a channel takes part in
+#              it through one field only: through two, one pair of its
+#              nodes can be due in two (channel, value) groups, which
+#              clade_affinity_unique_pair refuses (#143).
 #
 # clade.W001   the path field or the ``parent`` foreign key lacks an
 #              attribute clade relies on (DT-020). Judged on attributes,
@@ -26,7 +30,7 @@
 # CladeConfig.ready() via django.core.checks.register().
 #
 # Refs: DD-005 (#5, amendment: field-type allowlist), DD-018 (#88),
-#       DT-020 (#107), DA-021 (#133), #116, #139
+#       DT-020 (#107), DA-021 (#133), #116, #139, #143
 # =============================================================================
 
 from __future__ import annotations
@@ -211,6 +215,45 @@ def _iter_affinity_edges() -> Iterator[tuple[type[Model], type[Model], AffinityR
             yield model, target_model, rule
 
 
+# A declared rule with its two models: (source, target, rule).
+_Edge = tuple[type["Model"], type["Model"], "AffinityRule"]
+
+
+def _junctions() -> Iterator[tuple[str, type[Model], list[_Edge]]]:
+    """Yield ``(channel, model, edges)`` for every junction of the rules.
+
+    For each ``channel`` name, the graph of edges (declaring model <->
+    resolved target model) carrying that name. A model with more than one
+    incident rule under the name is a junction; *edges* are those rules.
+    Shared by ``clade.E003`` and ``clade.E006``.
+    """
+    edges_by_channel: dict[str, list[_Edge]] = {}
+    for source, target, rule in _iter_affinity_edges():
+        edges_by_channel.setdefault(rule.channel, []).append((source, target, rule))
+
+    for channel, edges in edges_by_channel.items():
+        incident: dict[type[Model], list[_Edge]] = {}
+        for edge in edges:
+            source, target, _rule = edge
+            incident.setdefault(source, []).append(edge)
+            incident.setdefault(target, []).append(edge)
+
+        for model, model_edges in incident.items():
+            # Deduplicate: a rule targeting its own declaring model under
+            # this channel is appended to `incident[model]` twice (once
+            # as source, once as target) — dedupe by rule identity so a
+            # single self-referencing edge is never mistaken for a
+            # junction of degree 2.
+            unique_edges = list(
+                {
+                    id(rule): (source, target, rule)
+                    for source, target, rule in model_edges
+                }.values()
+            )
+            if len(unique_edges) > 1:
+                yield channel, model, unique_edges
+
+
 def check_affinity_shared_channel_consent(
     app_configs: Sequence[AppConfig] | None, **kwargs: Any
 ) -> list[Error]:
@@ -234,62 +277,84 @@ def check_affinity_shared_channel_consent(
     ``Meta.affinity_rules`` across the app registry, never from instance
     data or ``value``.
     """
-    edges_by_channel: dict[str, list[tuple[type[Model], type[Model], AffinityRule]]] = (
-        {}
-    )
-    for source, target, rule in _iter_affinity_edges():
-        edges_by_channel.setdefault(rule.channel, []).append((source, target, rule))
-
     errors: list[Error] = []
-    for channel, edges in edges_by_channel.items():
-        incident: dict[
-            type[Model], list[tuple[type[Model], type[Model], AffinityRule]]
-        ] = {}
-        for edge in edges:
-            source, target, _rule = edge
-            incident.setdefault(source, []).append(edge)
-            incident.setdefault(target, []).append(edge)
+    for channel, model, edges in _junctions():
+        if all(rule.shared for _, _, rule in edges):
+            continue
 
-        for model, model_edges in incident.items():
-            # Deduplicate: a rule targeting its own declaring model under
-            # this channel is appended to `incident[model]` twice (once
-            # as source, once as target) — dedupe by rule identity so a
-            # single self-referencing edge is never mistaken for a
-            # junction of degree 2.
-            unique_edges = list(
-                {
-                    id(rule): (source, target, rule)
-                    for source, target, rule in model_edges
-                }.values()
+        model_label = _label(model)
+        edge_descriptions = ", ".join(
+            f"{_label(src)}->{_label(tgt)} (shared={rule.shared!r})"
+            for src, tgt, rule in edges
+        )
+        errors.append(
+            Error(
+                f"{model_label} is a junction for Affinity channel "
+                f"{channel!r} (edges: {edge_descriptions}) but not "
+                "every incident AffinityRule has shared=True.",
+                hint=(
+                    "Declared-rule graph closure (DD-018) only "
+                    f"chains through {model_label} under channel "
+                    f"{channel!r} if every AffinityRule touching it "
+                    "under that name sets shared=True — one-sided "
+                    "consent is rejected."
+                ),
+                obj=model,
+                id="clade.E003",
             )
-            if len(unique_edges) <= 1:
-                continue
+        )
+    return errors
 
-            non_consenting = [e for e in unique_edges if not e[2].shared]
-            if not non_consenting:
-                continue
 
-            model_label = _label(model)
-            edge_descriptions = ", ".join(
-                f"{_label(src)}->{_label(tgt)} (shared={rule.shared!r})"
-                for src, tgt, rule in unique_edges
+def check_affinity_shared_channel_fields(
+    app_configs: Sequence[AppConfig] | None, **kwargs: Any
+) -> list[Error]:
+    """clade.E006 — one field per model at a consenting junction (#143).
+
+    A model takes part in a rule through ``local_field`` when it declares
+    the rule and through ``target_field`` when the rule names it. At a
+    junction where every rule consents (``clade.E003`` passes), the closure
+    pivots on the model's nodes (DD-018). If the model takes part through
+    two fields, a node sits in the ``(channel, value)`` group of each of
+    its values, and two nodes joined by a pivot in each group are due the
+    same derived pair twice: ``clade_affinity_unique_pair`` (#66) refuses
+    the second row, and the save that completes it raises
+    ``IntegrityError``.
+
+    A junction without full consent is left to ``clade.E003``: the closure
+    never pivots on it. Declaration-time only, like ``clade.E003``.
+    """
+    errors: list[Error] = []
+    for channel, model, edges in _junctions():
+        if not all(rule.shared for _, _, rule in edges):
+            continue
+
+        fields: set[str] = set()
+        for source, target, rule in edges:
+            if source is model:
+                fields.add(rule.local_field)
+            if target is model:
+                fields.add(rule.target_field)
+        if len(fields) <= 1:
+            continue
+
+        model_label = _label(model)
+        field_list = ", ".join(repr(name) for name in sorted(fields))
+        errors.append(
+            Error(
+                f"{model_label} takes part in the shared Affinity channel "
+                f"{channel!r} through several fields ({field_list}): a pair "
+                "of its nodes can be due in two value groups, which the "
+                "Affinity table cannot store.",
+                hint=(
+                    f"Match {model_label} on one field in every AffinityRule "
+                    f"touching it under channel {channel!r}, or give the "
+                    "rules distinct channel names."
+                ),
+                obj=model,
+                id="clade.E006",
             )
-            errors.append(
-                Error(
-                    f"{model_label} is a junction for Affinity channel "
-                    f"{channel!r} (edges: {edge_descriptions}) but not "
-                    "every incident AffinityRule has shared=True.",
-                    hint=(
-                        "Declared-rule graph closure (DD-018) only "
-                        f"chains through {model_label} under channel "
-                        f"{channel!r} if every AffinityRule touching it "
-                        "under that name sets shared=True — one-sided "
-                        "consent is rejected."
-                    ),
-                    obj=model,
-                    id="clade.E003",
-                )
-            )
+        )
     return errors
 
 

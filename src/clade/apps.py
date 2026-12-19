@@ -22,7 +22,7 @@
 # dispatch_uid prevents duplicate connections if the app is reloaded.
 #
 # Refs: DD-005 (#5), DQ-009 (#9), DD-013 (#40), DT-020 (#107), DA-021 (#133),
-#       #44, #116, #139
+#       #44, #116, #139, #143
 # =============================================================================
 
 from __future__ import annotations
@@ -91,6 +91,7 @@ class CladeConfig(AppConfig):
             check_affinity_channel_uniqueness,
             check_affinity_field_types,
             check_affinity_shared_channel_consent,
+            check_affinity_shared_channel_fields,
             check_parent_on_delete,
             check_path_fields,
             check_path_ordering,
@@ -145,12 +146,14 @@ class CladeConfig(AppConfig):
 
         # 4. Affinity checks — clade.E001 (channel uniqueness), clade.E002
         #    (field-type allowlist), clade.E003 (shared-channel consent,
-        #    DD-018). Run at `manage.py check` / CI startup.
+        #    DD-018), clade.E006 (one field per model at a consenting
+        #    junction, #143). Run at `manage.py check` / CI startup.
         # Each check function returns Error(..., id="clade.EXXX") objects —
         # register() itself takes no id kwarg, only optional tags.
         register_check(check_affinity_channel_uniqueness)
         register_check(check_affinity_field_types)
         register_check(check_affinity_shared_channel_consent)
+        register_check(check_affinity_shared_channel_fields)
 
         # 5. Path field and parent checks — clade.W001 (canonical
         #    attributes), clade.E004 (renamed path field still ordered on
