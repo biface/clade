@@ -186,6 +186,7 @@ EXPECTED_CHECK_IDS = {
     "clade.E003",
     "clade.E004",
     "clade.E005",
+    "clade.E006",
     "clade.W001",
 }
 

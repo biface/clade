@@ -6,8 +6,11 @@
 # (sources) and tests.models.AffinityProject (passive target) — see
 # tests/models.py for the declared AffinityRule set.
 #
-# Refs: DD-004 (#4), DD-005 (#5), clade.E001, clade.E002
+# Refs: DD-004 (#4), DD-005 (#5), DD-018 (#88), clade.E001, clade.E002,
+#       clade.E003, #143
 # =============================================================================
+
+import gc
 
 import pytest
 from django.test.utils import isolate_apps
@@ -18,8 +21,17 @@ from clade.affinity import (
     affinities_of,
     affinities_of_grouped,
 )
-from clade.checks import check_affinity_channel_uniqueness, check_affinity_field_types
-from tests.models import AffinityDepartment, AffinityDepartmentAlt, AffinityProject
+from clade.checks import (
+    check_affinity_channel_uniqueness,
+    check_affinity_field_types,
+    check_affinity_shared_channel_consent,
+)
+from tests.models import (
+    AffinityDepartment,
+    AffinityDepartmentAlt,
+    AffinityProject,
+    AffinityTranslation,
+)
 
 
 def _pairs(channel=None, is_derived=None):
@@ -230,6 +242,115 @@ class TestAffinityChecks:
         ids = {e.id for e in errors}
         assert "clade.E002" in ids
         assert any(e.obj is FileFieldNode for e in errors)
+
+
+def _on_channel(errors, channel):
+    """The errors naming *channel*.
+
+    A model declared under isolate_apps() stays among the subclasses of
+    CladeNode until it is garbage collected (see clade/_discovery.py), so a
+    check run later in the session may still see it: each test reads the
+    errors of its own channel; the registry tests use _registry_errors().
+    """
+    return [e for e in errors if repr(channel) in e.msg]
+
+
+def _registry_errors(check):
+    """Run *check* on the test models alone.
+
+    Collects the models left by earlier isolate_apps() tests first; the
+    errors that still name a channel of these tests (prefix "e00") are
+    left out.
+    """
+    gc.collect()
+    return [e for e in check(app_configs=None) if "'e00" not in e.msg]
+
+
+class TestAffinityE003:
+    """clade.E003 — symmetric shared=True consent at a junction (DD-018).
+
+    Untested until #143, which builds clade.E006 on the same junctions.
+    """
+
+    def test_no_errors_for_valid_registry(self):
+        """Every junction of the test models consents."""
+        assert _registry_errors(check_affinity_shared_channel_consent) == []
+
+    @isolate_apps("tests")
+    def test_one_sided_consent_is_reported(self):
+        """Two rules meet at AffinityProject; one has shared=False."""
+        from django.db import models as dj_models
+
+        from clade.affinity import AffinityRule
+        from clade.models import CladeNode
+
+        class ConsentingNode(CladeNode):
+            a = dj_models.CharField(max_length=16, null=True)
+
+            class Meta(CladeNode.Meta):
+                affinity_rules = [
+                    AffinityRule(
+                        "a",
+                        to="tests.AffinityProject",
+                        target_field="cost_center",
+                        channel="e003_one_sided",
+                        shared=True,
+                    )
+                ]
+
+        class RefusingNode(CladeNode):
+            b = dj_models.CharField(max_length=16, null=True)
+
+            class Meta(CladeNode.Meta):
+                affinity_rules = [
+                    AffinityRule(
+                        "b",
+                        to="tests.AffinityProject",
+                        target_field="cost_center",
+                        channel="e003_one_sided",
+                    )
+                ]
+
+        errors = check_affinity_shared_channel_consent(app_configs=None)
+        reported = _on_channel(errors, "e003_one_sided")
+        assert [(e.id, e.obj) for e in reported] == [("clade.E003", AffinityProject)]
+
+    @isolate_apps("tests")
+    def test_edges_without_a_common_model_pass(self):
+        """One channel name on two rules that share no model: no junction."""
+        from django.db import models as dj_models
+
+        from clade.affinity import AffinityRule
+        from clade.models import CladeNode
+
+        class ApartA(CladeNode):
+            a = dj_models.CharField(max_length=16, null=True)
+
+            class Meta(CladeNode.Meta):
+                affinity_rules = [
+                    AffinityRule(
+                        "a",
+                        to="tests.AffinityProject",
+                        target_field="cost_center",
+                        channel="e003_apart",
+                    )
+                ]
+
+        class ApartB(CladeNode):
+            b = dj_models.CharField(max_length=16, null=True)
+
+            class Meta(CladeNode.Meta):
+                affinity_rules = [
+                    AffinityRule(
+                        "b",
+                        to="tests.AffinityTranslation",
+                        target_field="order_id",
+                        channel="e003_apart",
+                    )
+                ]
+
+        errors = check_affinity_shared_channel_consent(app_configs=None)
+        assert _on_channel(errors, "e003_apart") == []
 
 
 @pytest.mark.django_db

@@ -26,9 +26,13 @@
 #              Benchmark suite only (#111, tests/benchmarks/). Kept apart
 #              from the models above so that the baseline and final runs
 #              of v0.8.0 measure identical models.
+# ValueGroupHub and its rules (tests/value_groups/models.py)
+#              One pair in two value groups of a shared channel (#143).
+#              Imported at the end of this module: the Affinity registry is
+#              built at CladeConfig.ready(), from the models of this app.
 #
 # Refs: DD-005 (#5), DA-012 (#39), DD-014 (#41), DT-020 (#107), #47, #49,
-#       #109, #111, #129, #139
+#       #109, #111, #129, #139, #143
 # =============================================================================
 
 from django.db import models
@@ -580,3 +584,14 @@ class BenchMemberAlt(CladeNode):
                 shared=True,
             ),
         ]
+
+
+# Loaded with this module, so that the Affinity registry built at ready()
+# holds their rules (#143).
+from tests.value_groups.models import (  # noqa: E402, F401
+    ValueGroupByP,
+    ValueGroupByQ,
+    ValueGroupFeedP,
+    ValueGroupFeedQ,
+    ValueGroupHub,
+)
