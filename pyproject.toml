@@ -74,23 +74,6 @@ Issues     = "https://gitlab.com/open-works/clade/-/issues"
 Changelog  = "https://gitlab.com/open-works/clade/-/blob/main/CHANGELOG.md"
 Mirror     = "https://github.com/biface/clade"
 
-[project.optional-dependencies]
-dev = [
-    # Base toolchain — shared with ndict-tools
-    "flake8",
-    "black",
-    "isort",
-    "basedpyright",
-    "bandit",
-    "tox",
-    "tox-uv",
-    "pytest",
-    "pytest-cov",
-    # Django layer — clade only
-    "pytest-django",
-    "django~=5.2",
-]
-
 # -----------------------------------------------------------------------------
 # black — code formatting
 # Refs: DQ-009, #136

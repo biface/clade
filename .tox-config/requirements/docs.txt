@@ -6,15 +6,14 @@
 # project dependency: sphinx, furo, myst-parser.
 #
 # NOTE: consumed by `tox -e docs` locally and by .readthedocs.yaml on RTD
-# (#87) — direct pointing, decided over a pip extra: the project already
-# has a single `dev` extra bundling the whole toolchain, and DQ-009
-# established requirements/*.txt files, not extras, as the one declaration
-# mechanism for every toolchain group. `docs` follows the same pattern
-# rather than introducing a second, parallel one. Still NOT exposed as a
-# pip extra (`pip install ".[docs]"`) — pyproject.toml has no `docs`
-# extras group, deliberately.
+# (#87) — direct pointing, decided over a pip extra: DQ-009 established
+# requirements/*.txt files, not extras, as the one declaration mechanism
+# for every toolchain group, and `docs` follows it. pyproject.toml has no
+# extras at all since #144 removed the `dev` extra: the toolchain comes
+# from these files through tox, and the local .venv holds the project and
+# Django only.
 #
-# Refs: DQ-017 (#78), #79, #80, #87
+# Refs: DQ-017 (#78), #79, #80, #87, #144
 
 sphinx
 furo
