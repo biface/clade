@@ -20,7 +20,12 @@
 # ready, the access raises Django's ``AppRegistryNotReady``. That case runs
 # in a subprocess, since the registry of this one is already loaded.
 #
-# Refs: DA-021 (#133), DQ-022 (#134), #122, #125, #137, #138
+# Reference documentation (#145): ``docs/source/reference/api.md`` documents
+# exactly the public names, through its ``auto*`` directives, with the lookup
+# names and the options of ``clade_rebuild``; ``reference/checks.md`` names
+# every check identifier. The internals page is free to document anything.
+#
+# Refs: DA-021 (#133), DQ-022 (#134), #122, #125, #137, #138, #145
 # =============================================================================
 
 import ast
@@ -28,6 +33,7 @@ import dataclasses
 import importlib
 import inspect
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -408,3 +414,47 @@ def test_rebuild_command_options_are_pinned():
     """Options of ``clade_rebuild`` beyond those every command has."""
     own = _option_strings(RebuildCommand()) - _option_strings(BaseCommand())
     assert own == EXPECTED_REBUILD_OPTIONS
+
+
+# -----------------------------------------------------------------------------
+# Reference documentation (#145)
+# -----------------------------------------------------------------------------
+
+_REFERENCE = Path(__file__).resolve().parent.parent / "docs" / "source" / "reference"
+
+_AUTODOC = re.compile(
+    r"^\.\. auto(?:class|function|data|exception):: +(\S+)", re.MULTILINE
+)
+
+
+def _documented_objects() -> set[str]:
+    """Dotted names of the objects ``api.md`` documents through autodoc."""
+    return set(_AUTODOC.findall((_REFERENCE / "api.md").read_text(encoding="utf-8")))
+
+
+def test_api_reference_documents_exactly_the_public_names():
+    """``api.md`` documents each public name once, from its submodule, and
+    nothing internal. The names of ``clade`` itself are those of its
+    submodules (``test_top_level_names_are_the_submodule_objects``)."""
+    expected = {
+        f"{module}.{name}"
+        for module, names in EXPECTED_ALL.items()
+        if module != "clade"
+        for name in names
+    }
+    assert _documented_objects() == expected
+
+
+def test_api_reference_names_the_lookups_and_command_options():
+    """The lookup names and the options of ``clade_rebuild`` appear in
+    ``api.md``, between backquotes."""
+    text = (_REFERENCE / "api.md").read_text(encoding="utf-8")
+    for name in EXPECTED_LOOKUPS | EXPECTED_REBUILD_OPTIONS:
+        assert f"`{name}" in text, name
+
+
+def test_checks_reference_names_every_check_id():
+    """``checks.md`` describes every check identifier clade can emit."""
+    text = (_REFERENCE / "checks.md").read_text(encoding="utf-8")
+    for check_id in EXPECTED_CHECK_IDS:
+        assert f"`{check_id}`" in text, check_id
