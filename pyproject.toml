@@ -146,6 +146,7 @@ strict                = [
     "src/clade/_discovery.py",
     "src/clade/deletion.py",
     "src/clade/fields.py",
+    "src/clade/signals.py",
 ]
 reportMissingImports  = true
 reportMissingTypeStubs = false

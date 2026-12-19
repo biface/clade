@@ -50,8 +50,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any, cast
 
 from django.db.models import (
     CASCADE,
@@ -74,6 +75,11 @@ from clade.fields import (
     get_path_field,
 )
 
+if TYPE_CHECKING:
+    from django.db.models import ForeignKey, Model
+
+    from clade.models import CladeNode
+
 # Instance attribute through which guarded_save() hands the stored paths
 # (new parent, node) to on_cladenode_save(). Set right before the write,
 # removed by the handler or on leaving guarded_save(): it never outlives
@@ -81,12 +87,12 @@ from clade.fields import (
 _SAVED_PATHS = "_clade_saved_paths"
 
 
-def _join(parent_path: str | None, pk) -> str:
+def _join(parent_path: str | None, pk: Any) -> str:
     """``parent_path + '.' + str(pk)``, or ``str(pk)`` without a parent path."""
     return f"{parent_path}.{pk}" if parent_path else str(pk)
 
 
-def _compute_path(instance, field_name: str) -> str:
+def _compute_path(instance: CladeNode, field_name: str) -> str:
     """Compute the materialized path for a CladeNode instance.
 
     Returns ``str(pk)`` for root nodes and
@@ -107,14 +113,17 @@ def _compute_path(instance, field_name: str) -> str:
     return _join(parent[field_name] if parent else None, instance.pk)
 
 
-def _read_paths(instance, field_name: str, using) -> tuple[str | None, str | None]:
+def _read_paths(
+    instance: CladeNode, field_name: str, using: str | None
+) -> tuple[str | None, str | None]:
     """Return the stored paths ``(new parent, node)`` in one query.
 
     The node's own row is read only when it has a key; a missing row (a
     node not saved yet) gives ``None``.
     """
-    pk_field = instance._meta.pk
-    parent_id = pk_field.to_python(instance.parent_id)
+    # Without django-stubs, Model has no _meta (the metaclass sets it).
+    meta = instance._meta  # type: ignore[reportAttributeAccessIssue]
+    parent_id = meta.pk.to_python(instance.parent_id)
     pk = instance.pk
     keys = [parent_id] if pk is None else [parent_id, pk]
     stored = dict(
@@ -126,7 +135,9 @@ def _read_paths(instance, field_name: str, using) -> tuple[str | None, str | Non
     return stored.get(parent_id), (None if pk is None else stored.get(pk))
 
 
-def _cycle_message(instance, parent_path: str | None, path: str | None) -> str | None:
+def _cycle_message(
+    instance: CladeNode, parent_path: str | None, path: str | None
+) -> str | None:
     """Return why the new parent is refused, or ``None`` if it is accepted.
 
     Refused when the new parent is the node itself, or when its stored
@@ -137,7 +148,9 @@ def _cycle_message(instance, parent_path: str | None, path: str | None) -> str |
     pk = instance.pk
     if pk is None:
         return None
-    parent_id = instance._meta.pk.to_python(instance.parent_id)
+    # Without django-stubs, Model has no _meta (the metaclass sets it).
+    meta = instance._meta  # type: ignore[reportAttributeAccessIssue]
+    parent_id = meta.pk.to_python(instance.parent_id)
     if parent_id == pk:
         cyclic = True
     elif path and parent_path:
@@ -146,14 +159,16 @@ def _cycle_message(instance, parent_path: str | None, path: str | None) -> str |
         cyclic = False
     if not cyclic:
         return None
-    label = instance._meta.label
+    label = meta.label
     return (
         f"Cannot move {label} pk={pk} under pk={parent_id}: the new parent is "
         "the node itself or one of its descendants."
     )
 
 
-def _check_parent(instance, using) -> tuple[str | None, tuple | None]:
+def _check_parent(
+    instance: CladeNode, using: str | None
+) -> tuple[str | None, tuple[str | None, str | None] | None]:
     """Return ``(refusal message or None, stored paths or None)``.
 
     The new parent being the node itself is refused without a query;
@@ -162,12 +177,14 @@ def _check_parent(instance, using) -> tuple[str | None, tuple | None]:
     message = _cycle_message(instance, None, None)
     if message is not None:
         return message, None
-    name: str = get_path_field(type(instance)).name  # type: ignore[assignment]
+    field = get_path_field(type(instance))
+    # Without django-stubs, Field.name reads as str | None.
+    name: str = field.name  # type: ignore[reportAssignmentType]
     paths = _read_paths(instance, name, using)
     return _cycle_message(instance, *paths), paths
 
 
-def parent_cycle_message(instance, using=None) -> str | None:
+def parent_cycle_message(instance: CladeNode, using: str | None = None) -> str | None:
     """Return why the node's parent would close a cycle, or ``None``.
 
     Used by ``CladeNode.clean()``.
@@ -178,7 +195,7 @@ def parent_cycle_message(instance, using=None) -> str | None:
 
 
 @contextmanager
-def guarded_save(instance, using) -> Iterator[None]:
+def guarded_save(instance: CladeNode, using: str | None) -> Generator[None, None, None]:
     """Refuse a cyclic parent, then hand the stored paths to ``post_save``.
 
     Entered by ``CladeNode.save()`` before its transaction, so a refusal
@@ -189,25 +206,27 @@ def guarded_save(instance, using) -> Iterator[None]:
     Raises ``ValueError`` when the new parent is the node itself or one of
     its descendants.
     """
-    instance.__dict__.pop(_SAVED_PATHS, None)
+    vars(instance).pop(_SAVED_PATHS, None)
     if instance.parent_id is not None:
         message, paths = _check_parent(instance, using)
         if message is not None:
             raise ValueError(message)
-        instance.__dict__[_SAVED_PATHS] = paths
+        vars(instance)[_SAVED_PATHS] = paths
     try:
         yield
     finally:
-        instance.__dict__.pop(_SAVED_PATHS, None)
+        vars(instance).pop(_SAVED_PATHS, None)
 
 
-def _check_length(model, pk, path: str, field: LtreeField) -> None:
+def _check_length(model: type[Model], pk: Any, path: str, field: LtreeField) -> None:
     """Raise ``PathLengthError`` if *path* exceeds the field's max_length."""
     if field.max_length is not None and len(path) > field.max_length:
         raise PathLengthError(model, pk, path, field)
 
 
-def _check_subtree_length(model, field: LtreeField, old: str, new: str) -> None:
+def _check_subtree_length(
+    model: type[Model], field: LtreeField, old: str, new: str
+) -> None:
     """Raise ``PathLengthError`` if a descendant's new path would be too long.
 
     Every descendant path changes by the same amount as the node's, so only
@@ -216,7 +235,8 @@ def _check_subtree_length(model, field: LtreeField, old: str, new: str) -> None:
     """
     if field.max_length is None or len(new) <= len(old):
         return
-    name: str = field.name  # type: ignore[assignment]
+    # Without django-stubs, Field.name reads as str | None.
+    name: str = field.name  # type: ignore[reportAssignmentType]
     longest = (
         model._default_manager.filter(**{f"{name}__descends_from": old})
         # PostgreSQL has no length(ltree): measure the text form.
@@ -230,7 +250,9 @@ def _check_subtree_length(model, field: LtreeField, old: str, new: str) -> None:
         _check_length(model, pk, new + path[len(old) :], field)
 
 
-def on_cladenode_save(sender, instance, created, **kwargs) -> None:
+def on_cladenode_save(
+    sender: type[CladeNode], instance: CladeNode, created: bool, **kwargs: Any
+) -> None:
     """Post-save: maintain the path field.
 
     Recalculates the path for the saved instance.  If the node was
@@ -256,9 +278,10 @@ def on_cladenode_save(sender, instance, created, **kwargs) -> None:
     if kwargs.get("raw"):
         return
     field = get_path_field(sender)
-    name: str = field.name  # type: ignore[assignment]
+    # Without django-stubs, Field.name reads as str | None.
+    name: str = field.name  # type: ignore[reportAssignmentType]
     old_path = getattr(instance, name)
-    paths = instance.__dict__.pop(_SAVED_PATHS, None)
+    paths = vars(instance).pop(_SAVED_PATHS, None)
     if paths is None:
         new_path = _compute_path(instance, name)
     else:
@@ -295,7 +318,9 @@ def on_cladenode_save(sender, instance, created, **kwargs) -> None:
     setattr(instance, name, new_path)  # Keep in-memory instance consistent.
 
 
-def on_cladenode_delete(sender, instance, **kwargs) -> None:
+def on_cladenode_delete(
+    sender: type[CladeNode], instance: CladeNode, **kwargs: Any
+) -> None:
     """Post-delete: rewrite the paths of the surviving descendants.
 
     Chosen by the ``on_delete`` of the parent foreign key (#114):
@@ -315,14 +340,20 @@ def on_cladenode_delete(sender, instance, **kwargs) -> None:
     one. Nodes are processed in path order (shallow before deep) so that
     each node's updated path is in the DB when its children are processed.
     """
-    on_delete = sender._meta.get_field("parent").remote_field.on_delete
+    # Without django-stubs, Model has no _meta (the metaclass sets it).
+    meta = sender._meta  # type: ignore[reportAttributeAccessIssue]
+    # get_field() is typed for any field; "parent" is descent()'s ForeignKey.
+    fk = cast("ForeignKey", meta.get_field("parent"))
+    # Without django-stubs, remote_field reads as optional.
+    on_delete = fk.remote_field.on_delete  # type: ignore[reportOptionalMemberAccess]
     if on_delete is CASCADE or on_delete is PROTECT or on_delete is RESTRICT:
         return
     if on_delete is ADOPT:
         run_adopt_plan(instance)
         return
 
-    name: str = get_path_field(sender).name  # type: ignore[assignment]
+    # Without django-stubs, Field.name reads as str | None.
+    name: str = get_path_field(sender).name  # type: ignore[reportAssignmentType]
     instance_path = getattr(instance, name)
     if not instance_path:
         return
