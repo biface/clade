@@ -68,7 +68,7 @@ from __future__ import annotations
 import datetime
 from collections.abc import Iterable
 from collections.abc import Set as AbstractSet
-from typing import TYPE_CHECKING, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, cast
 
 from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey
@@ -207,13 +207,19 @@ class Affinity(models.Model):
     rows) and ``_recompute_shared_closure()`` below (derived rows).
     """
 
-    objects = models.Manager()
+    # Without django-stubs, Manager takes no type argument.
+    objects: ClassVar[
+        models.Manager[Affinity]  # type: ignore[reportInvalidTypeArguments]
+    ] = models.Manager()
 
     content_type_a = models.ForeignKey(
         ContentType,
         on_delete=models.CASCADE,
         related_name="+",
     )
+    # Set at runtime by the descriptor of content_type_a; an annotation only,
+    # so that type checkers know it.
+    content_type_a_id: int
     object_id_a = models.PositiveBigIntegerField()
     side_a = GenericForeignKey("content_type_a", "object_id_a")
 
@@ -222,16 +228,17 @@ class Affinity(models.Model):
         on_delete=models.CASCADE,
         related_name="+",
     )
+    # Set at runtime by the descriptor of content_type_b, as above.
+    content_type_b_id: int
     object_id_b = models.PositiveBigIntegerField()
     side_b = GenericForeignKey("content_type_b", "object_id_b")
 
     channel = models.CharField(max_length=255)
     value = models.CharField(max_length=255)
 
-    # django-stubs types BooleanField's `default` param as
-    # `type[NOT_PROVIDED]` only in this stub version, rejecting an actual
-    # bool default — same class of stub limitation as models.py:137.
     is_derived = models.BooleanField(
+        # Without django-stubs, Field's default parameter is inferred from its
+        # NOT_PROVIDED sentinel.
         default=False,  # type: ignore[reportArgumentType]
         help_text=(
             "False for a direct pair materialised by the v0.5.0 signal "
@@ -281,11 +288,9 @@ class Affinity(models.Model):
         ]
 
     def __repr__(self) -> str:  # pragma: no cover — debugging aid only
-        ct_a_id = self.content_type_a_id  # type: ignore[reportAttributeAccessIssue]
-        ct_b_id = self.content_type_b_id  # type: ignore[reportAttributeAccessIssue]
         return (
-            f"Affinity(a=({ct_a_id}, {self.object_id_a}), "
-            f"b=({ct_b_id}, {self.object_id_b}), "
+            f"Affinity(a=({self.content_type_a_id}, {self.object_id_a}), "
+            f"b=({self.content_type_b_id}, {self.object_id_b}), "
             f"channel={self.channel!r}, value={self.value!r}, "
             f"is_derived={self.is_derived!r})"
         )
@@ -338,6 +343,7 @@ def _build_registry() -> tuple[
     # Installed models only: a class declared under isolate_apps() may stay
     # in CladeNode.__subclasses__() until it is garbage-collected (#122).
     for model in iter_installed_subclasses(CladeNode):
+        # Without django-stubs, Model has no _meta (the metaclass sets it).
         meta = model._meta  # type: ignore[reportAttributeAccessIssue]
         rules = getattr(meta, "affinity_rules", None)
         if not rules:
@@ -439,6 +445,7 @@ def register_affinity_signals() -> None:
     connected_models = set(_source_registry) | set(_target_registry)
 
     for model in connected_models:
+        # Without django-stubs, Model has no _meta (the metaclass sets it).
         meta = model._meta  # type: ignore[reportAttributeAccessIssue]
         uid = meta.label  # e.g. "myapp.Department"
         pre_save.connect(
@@ -496,7 +503,7 @@ def _is_symmetric_self_rule(source_model: type[Model], rule: AffinityRule) -> bo
     return rule.local_field == rule.target_field and _target_of(rule) is source_model
 
 
-def _affinity_value(field: Field, value) -> str:
+def _affinity_value(field: Field, value: Any) -> str:
     """The text ``Affinity.value`` stores for *value*, a value of *field* (#129).
 
     It is ``str()`` of the value as the database returns it, computed
@@ -530,12 +537,13 @@ def _affinity_value(field: Field, value) -> str:
 def _rule_field(model: type[Model], name: str) -> Field:
     """The field *name* of *model*: a rule field is a concrete scalar
     field (clade.E002), never a relation."""
+    # Without django-stubs, Model has no _meta (the metaclass sets it).
     meta = model._meta  # type: ignore[reportAttributeAccessIssue]
     return cast("Field", meta.get_field(name))
 
 
 def _sync_source_instance(
-    instance, source_model: type[Model], rule: AffinityRule
+    instance: Model, source_model: type[Model], rule: AffinityRule
 ) -> None:
     """(Re)synchronise Affinity rows for one *(source instance, rule)* pair.
 
@@ -574,7 +582,7 @@ def _sync_source_instance(
         .values_list("pk", flat=True)
     )
 
-    rows = []
+    rows: list[Affinity] = []
     for match_pk in matches:
         if ct_target.pk == ct_source.pk and match_pk == instance.pk:
             continue
@@ -595,7 +603,7 @@ def _sync_source_instance(
 
 
 def _sync_target_instance(
-    instance,
+    instance: Model,
     target_model: type[Model],
     source_model: type[Model],
     rule: AffinityRule,
@@ -660,7 +668,13 @@ def _rule_fields(model: type[Model]) -> set[str]:
     return fields
 
 
-def on_affinity_pre_save(sender, instance, using, update_fields=None, **kwargs) -> None:
+def on_affinity_pre_save(
+    sender: type[Model],
+    instance: Model,
+    using: str,
+    update_fields: Iterable[str] | None = None,
+    **kwargs: Any,
+) -> None:
     """pre_save: keep the stored values of the rule fields about to be
     written, for ``on_affinity_save`` to compare with (#119).
 
@@ -671,7 +685,7 @@ def on_affinity_pre_save(sender, instance, using, update_fields=None, **kwargs) 
     cannot be found leaves no snapshot. A raw save (``loaddata``) takes
     none either: ``on_affinity_save`` leaves it alone (#122).
     """
-    instance.__dict__.pop(_SNAPSHOT, None)
+    vars(instance).pop(_SNAPSHOT, None)
     if kwargs.get("raw") or instance._state.adding:
         return
     fields = _rule_fields(sender)
@@ -679,7 +693,7 @@ def on_affinity_pre_save(sender, instance, using, update_fields=None, **kwargs) 
         fields &= set(update_fields)
     names = sorted(fields)
     if not names:
-        instance.__dict__[_SNAPSHOT] = {}
+        vars(instance)[_SNAPSHOT] = {}
         return
     stored = (
         _base_manager(sender)
@@ -689,10 +703,12 @@ def on_affinity_pre_save(sender, instance, using, update_fields=None, **kwargs) 
         .first()
     )
     if stored is not None:
-        instance.__dict__[_SNAPSHOT] = dict(zip(names, stored))
+        vars(instance)[_SNAPSHOT] = dict(zip(names, stored))
 
 
-def _changed_fields(model: type[Model], instance, snapshot: dict) -> set[str]:
+def _changed_fields(
+    model: type[Model], instance: Model, snapshot: dict[str, Any]
+) -> set[str]:
     """The fields of *snapshot* whose saved value differs from the stored one.
 
     The saved value goes through the field's ``to_python()``, so that a
@@ -700,7 +716,7 @@ def _changed_fields(model: type[Model], instance, snapshot: dict) -> set[str]:
     compares as the database returns it. A value ``to_python()`` refuses
     counts as changed: a needless resync costs queries, never wrong rows.
     """
-    changed = set()
+    changed: set[str] = set()
     for name, stored in snapshot.items():
         field = _rule_field(model, name)
         try:
@@ -713,7 +729,7 @@ def _changed_fields(model: type[Model], instance, snapshot: dict) -> set[str]:
     return changed
 
 
-def on_affinity_save(sender, instance, **kwargs) -> None:
+def on_affinity_save(sender: type[Model], instance: Model, **kwargs: Any) -> None:
     """post_save: resynchronise the Affinity rows of the rules whose
     field changed (#119).
 
@@ -737,7 +753,7 @@ def on_affinity_save(sender, instance, **kwargs) -> None:
     objects it relates may not be loaded yet. ``rebuild_affinities()``
     restores the rows after a load (#122).
     """
-    snapshot = instance.__dict__.pop(_SNAPSHOT, None)
+    snapshot: dict[str, Any] | None = vars(instance).pop(_SNAPSHOT, None)
     if kwargs.get("raw"):
         return
     source_rules = list(_source_registry.get(sender, []))
@@ -760,7 +776,9 @@ def on_affinity_save(sender, instance, **kwargs) -> None:
 
     channels = {rule.channel for rule in source_rules}
     channels |= {rule.channel for _, rule in target_rules}
-    relevant_channels = _shared_channels_for(sender) & channels if channels else set()
+    relevant_channels: AbstractSet[str] = (
+        _shared_channels_for(sender) & channels if channels else frozenset()
+    )
     old_pairs = (
         _instance_values_by_channel(instance, sender, relevant_channels)
         if relevant_channels
@@ -777,7 +795,7 @@ def on_affinity_save(sender, instance, **kwargs) -> None:
         _reclose_channel_values(_merge_channel_values(old_pairs, new_pairs))
 
 
-def on_affinity_delete(sender, instance, **kwargs) -> None:
+def on_affinity_delete(sender: type[Model], instance: Model, **kwargs: Any) -> None:
     """post_delete: purge every Affinity row referencing the deleted
     instance, on either side, regardless of channel.
 
@@ -950,12 +968,14 @@ class _GroupDifference(NamedTuple):
 
 
 def _group_difference(
-    rows: Iterable[tuple], pivot_content_type_ids: AbstractSet[int]
+    rows: Iterable[tuple[Any, int, int, int, int, bool]],
+    pivot_content_type_ids: AbstractSet[int],
 ) -> _GroupDifference:
     """Compare one ``(channel, value)`` group's rows with its closure.
 
     *rows* are ``(pk, content_type_a_id, object_id_a, content_type_b_id,
-    object_id_b, is_derived)`` tuples. The justified pairs are computed
+    object_id_b, is_derived)`` tuples; a direct row not stored yet has no
+    pk (``rebuild_affinities()``). The justified pairs are computed
     from the direct rows only (``_closure_pairs``). Pure: no query. Shared
     by ``_close_one_value()`` and ``rebuild_affinities()`` (#122).
     """
@@ -1029,7 +1049,7 @@ def _close_one_value(channel: str, value: str, pivot_content_type_ids: set[int])
     return len(difference.missing)
 
 
-def _values_for_instances(instances, channel: str) -> set[str]:
+def _values_for_instances(instances: Iterable[Model], channel: str) -> set[str]:
     """Distinct ``value``s that *instances* currently participate in
     under *channel* (direct or derived rows, either side)."""
     values: set[str] = set()
@@ -1079,7 +1099,7 @@ def _shared_channels_for(model: type[Model]) -> frozenset[str]:
 
 
 def _instance_values_by_channel(
-    instance, model: type[Model], channels: AbstractSet[str]
+    instance: Model, model: type[Model], channels: AbstractSet[str]
 ) -> dict[str, set[str]]:
     """Snapshot: ``channel -> {value, ...}`` for *instance*, restricted
     to *channels*, from whatever ``Affinity`` rows reference it (either
@@ -1132,7 +1152,10 @@ def _reclose_channel_values(pairs: dict[str, set[str]]) -> None:
             _close_one_value(channel, value, pivot_content_type_ids)
 
 
-def _recompute_shared_closure(channel: str, seed_instances=None) -> int:
+# Called by no clade module: the entry point of the closure for tests (#92).
+def _recompute_shared_closure(  # pyright: ignore[reportUnusedFunction]
+    channel: str, seed_instances: Model | Iterable[Model] | None = None
+) -> int:
     """Recompute the derived-pair closure for *channel* (DD-018, #92).
 
     Restricted to channels with at least one genuine consented pivot
@@ -1159,9 +1182,12 @@ def _recompute_shared_closure(channel: str, seed_instances=None) -> int:
         return 0
 
     if seed_instances is not None:
-        if hasattr(seed_instances, "_meta"):
-            seed_instances = [seed_instances]
-        values = _values_for_instances(seed_instances, channel)
+        seeds = (
+            [seed_instances]
+            if isinstance(seed_instances, models.Model)
+            else seed_instances
+        )
+        values = _values_for_instances(seeds, channel)
         if not values:
             return 0
     else:
@@ -1238,21 +1264,18 @@ def _bulk_create_affinities(rows: list[Affinity]) -> None:
 
 
 def _default_manager(model: type[Model]):
-    """Return *model*'s default manager — centralises the single
-    ``# type: ignore`` needed since ``_default_manager`` is injected by
-    Django's metaclass and invisible to a generic ``type[Model]``."""
-    return model._default_manager  # type: ignore[reportAttributeAccessIssue]
+    """Return *model*'s default manager."""
+    return model._default_manager
 
 
 def _base_manager(model: type[Model]):
-    """Return *model*'s base manager, the one Django saves through — same
-    rationale as ``_default_manager`` above for the single ``# type: ignore``."""
-    return model._base_manager  # type: ignore[reportAttributeAccessIssue]
+    """Return *model*'s base manager, the one Django saves through."""
+    return model._base_manager
 
 
 def _model_label(model: type[Model]) -> str:
-    """Return *model*'s ``app_label.ModelName`` label — same rationale
-    as ``_default_manager`` above for the single ``# type: ignore``."""
+    """Return *model*'s ``app_label.ModelName`` label."""
+    # Without django-stubs, Model has no _meta (the metaclass sets it).
     meta = model._meta  # type: ignore[reportAttributeAccessIssue]
     return meta.label
 
@@ -1262,6 +1285,7 @@ def _rule_target_model_for_channel(node: Model, channel: str) -> type[Model] | N
     *channel*, if *node*'s model declares one. Used only as a fallback
     to type an otherwise-empty result — see ``affinities_of()``.
     """
+    # Without django-stubs, Model has no _meta (the metaclass sets it).
     meta = type(node)._meta  # type: ignore[reportAttributeAccessIssue]
     rules = getattr(meta, "affinity_rules", None)
     if not rules:
@@ -1347,4 +1371,4 @@ def affinities_of(node: Model, *, channel: str | None = None) -> QuerySet[Model]
         if target_model is not None:
             return _default_manager(target_model).none()
 
-    return Affinity.objects.none()  # type: ignore[return-value]
+    return Affinity.objects.none()

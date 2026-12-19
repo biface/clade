@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from django.core.exceptions import ValidationError
 from django.db import models, router, transaction
@@ -23,6 +23,11 @@ from django.db import models, router, transaction
 from clade.fields import descent, lineage
 from clade.managers import NodeManager
 from clade.signals import guarded_save, parent_cycle_message
+
+if TYPE_CHECKING:
+    from django.db.models import Model, QuerySet
+
+    from clade.managers import NodeQuerySet
 
 __all__ = ["CladeNode"]
 
@@ -105,7 +110,7 @@ class CladeNode(models.Model):
     orders on the new name (``clade.E004``).
     """
 
-    objects = NodeManager()
+    objects: ClassVar[NodeManager[Self]] = NodeManager()
 
     parent = descent()
     # Set at runtime by the descriptor of parent; an annotation only, so that
@@ -117,7 +122,7 @@ class CladeNode(models.Model):
         abstract = True
         ordering = ["path"]
 
-    def save(self, *args, **kwargs) -> None:
+    def save(self, *args: Any, **kwargs: Any) -> None:
         """Save the node and maintain its path in one transaction.
 
         Django sends ``post_save`` after its own write, outside the
@@ -132,7 +137,9 @@ class CladeNode(models.Model):
         rollback. The stored paths read for this check are the ones the
         path maintenance uses, so the check costs no query.
         """
-        using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
+        using: str = kwargs.get("using") or router.db_for_write(
+            type(self), instance=self
+        )
         with guarded_save(self, using):
             # django-stubs types atomic() as a context manager; without the
             # stubs it is inferred from its dual decorator/context-manager body.
@@ -141,7 +148,9 @@ class CladeNode(models.Model):
             ):
                 super().save(*args, **kwargs)
 
-    save.alters_data = True  # type: ignore[attr-defined]
+    # Templates must not call save(). FunctionType declares no alters_data
+    # for any type checker: both runs need this ignore.
+    save.alters_data = True  # pyright: ignore[reportFunctionMemberAccess]
 
     def clean(self) -> None:
         """Refuse a parent that is the node itself or one of its descendants.
@@ -160,7 +169,7 @@ class CladeNode(models.Model):
 
     # ── Instance convenience methods (#46) ────────────────────────────────────
 
-    def ancestors(self):
+    def ancestors(self) -> NodeQuerySet[Self]:
         """Return all ancestors as an unordered QuerySet.
 
         Delegates to ``type(self).objects.ancestors_of(self)``.
@@ -168,7 +177,7 @@ class CladeNode(models.Model):
         """
         return type(self).objects.ancestors_of(self)
 
-    def descendants(self):
+    def descendants(self) -> NodeQuerySet[Self]:
         """Return all descendants as an unordered QuerySet.
 
         Delegates to ``type(self).objects.descendants_of(self)``.
@@ -176,7 +185,7 @@ class CladeNode(models.Model):
         """
         return type(self).objects.descendants_of(self)
 
-    def siblings(self):
+    def siblings(self) -> NodeQuerySet[Self]:
         """Return sibling nodes as a QuerySet (self excluded).
 
         Delegates to ``type(self).objects.siblings_of(self)``.
@@ -184,7 +193,7 @@ class CladeNode(models.Model):
         return type(self).objects.siblings_of(self)
 
     @property
-    def root(self):
+    def root(self) -> Self:
         """Return the root node of this tree (self if already root)."""
         return type(self).objects.root_of(self).get()
 
@@ -200,7 +209,7 @@ class CladeNode(models.Model):
 
     # ── Extended kinship (DD-016, #56, #60) ───────────────────────────────────
 
-    def piblings(self):
+    def piblings(self) -> NodeQuerySet[Self]:
         """Return siblings of this node's parent as a QuerySet.
 
         Gender-neutral for aunt/uncle. Fixed degree only in v0.4.0 (see
@@ -210,7 +219,7 @@ class CladeNode(models.Model):
         """
         return type(self).objects.piblings_of(self)
 
-    def niblings(self):
+    def niblings(self) -> NodeQuerySet[Self]:
         """Return children of this node's siblings as a QuerySet.
 
         Gender-neutral for nephew/niece. Fixed degree only in v0.4.0
@@ -222,7 +231,7 @@ class CladeNode(models.Model):
         """
         return type(self).objects.niblings_of(self)
 
-    def cousins(self, *, degree: int = 2):
+    def cousins(self, *, degree: int = 2) -> NodeQuerySet[Self]:
         """Return nodes sharing a common ancestor *degree* levels above
         this node, at the same depth (**symmetric degree** — see DD-016).
 
@@ -236,7 +245,7 @@ class CladeNode(models.Model):
 
     # ── Affinity (DD-005, #70) ──────────────────────────────────────────────
 
-    def affinities(self, *, channel: str | None = None):
+    def affinities(self, *, channel: str | None = None) -> QuerySet[Model]:
         """Return a single QuerySet of this node's Affinity partners.
 
         Delegates to ``type(self).objects.affinities_of(self, channel=...)``.
@@ -247,7 +256,9 @@ class CladeNode(models.Model):
         """
         return type(self).objects.affinities_of(self, channel=channel)
 
-    def affinities_grouped(self, *, channel: str | None = None):
+    def affinities_grouped(
+        self, *, channel: str | None = None
+    ) -> dict[type[Model], QuerySet[Model]]:
         """Return ``{partner_model: QuerySet}`` of this node's Affinity
         partners, grouped by model. Never raises — see
         ``clade.affinity.affinities_of_grouped()``.
