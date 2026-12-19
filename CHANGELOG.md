@@ -9,6 +9,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Public names exported by `clade` itself: `CladeNode`, `Affinity`,
+  `AffinityRule` and `HeterogeneousAffinityError` join the fields, `ADOPT`
+  and the rebuild tools, imported on first access; every public module
+  lists its names in `__all__` ([DA-021](https://gitlab.com/open-works/clade/-/work_items/133))
+- `py.typed` marker: clade is checked in strict mode; `NodeQuerySet` and
+  `NodeManager` are generic in the node model, so that
+  `Department.objects.ancestors_of(node)` is a `NodeQuerySet[Department]`
+  ([DA-021](https://gitlab.com/open-works/clade/-/work_items/133))
+- `clade.E005` system check — refuses an `on_delete` on `parent` other than
+  `CASCADE`, `ADOPT`, `PROTECT` or `RESTRICT`, Django 6.1's `DB_*` options
+  included ([DA-021](https://gitlab.com/open-works/clade/-/work_items/133), [DD-014](https://gitlab.com/open-works/clade/-/work_items/41))
+- `clade.E006` system check — refuses a model that takes part in a shared
+  channel through two fields at a consenting junction, which could put one
+  pair in two value groups ([DD-018](https://gitlab.com/open-works/clade/-/work_items/88), [DD-005](https://gitlab.com/open-works/clade/-/work_items/5))
+- Documentation: what is public, the system checks on one page, the
+  support table and the deprecation policy, and a page on clade's
+  internals for contributors ([DA-021](https://gitlab.com/open-works/clade/-/work_items/133), [DQ-022](https://gitlab.com/open-works/clade/-/work_items/134), [DQ-017](https://gitlab.com/open-works/clade/-/work_items/78))
+
+### Changed
+- `degree` and `channel` are taken by keyword only in `cousins()`,
+  `cousins_of()`, `affinities()`, `affinities_grouped()`,
+  `affinities_of()` and `affinities_of_grouped()`, on the manager, the
+  QuerySet and in `clade.affinity` ([DA-021](https://gitlab.com/open-works/clade/-/work_items/133))
+- Support policy: Python 3.11 and later; Django 5.2 LTS and later, the
+  latest feature release tested too, the Django 6 series supported from
+  its long-term support release; every end of support announced at least
+  12 months ahead, and public names removed only after 12 months of
+  `DeprecationWarning`, from 0.10.0 on ([DQ-022](https://gitlab.com/open-works/clade/-/work_items/134))
+- Deleting a node under `PROTECT` or `RESTRICT` no longer recomputes the
+  descendants' paths: one `SELECT` less per deleted node ([DA-021](https://gitlab.com/open-works/clade/-/work_items/133), [DD-014](https://gitlab.com/open-works/clade/-/work_items/41))
+- Migration `0003` runs no code of clade: it reads the declared attributes
+  of the rules only, so a later change to clade cannot change what it does
+  ([DA-021](https://gitlab.com/open-works/clade/-/work_items/133), [DD-005](https://gitlab.com/open-works/clade/-/work_items/5))
+
+### Removed
+- Python 3.10 ([DQ-022](https://gitlab.com/open-works/clade/-/work_items/134))
+- The `dev` extra of the package: the development tools run through tox
+  ([DQ-022](https://gitlab.com/open-works/clade/-/work_items/134))
+
+### Fixed
+- `ADOPT` deletion on SQLite with Django 6.1 exceeded the variable limit
+  of a statement; its `IN` lists now leave room for the other variables
+  ([DD-014](https://gitlab.com/open-works/clade/-/work_items/41))
+
+### Upgrade notes
+- The changes below break code written for 0.8.0. They ship without a
+  deprecation period, as the policy applies from 0.10.0 on.
+- Pass `degree` and `channel` by keyword: `node.cousins(3)` now raises
+  `TypeError`; write `node.cousins(degree=3)`.
+- `clade.E005`: a `parent` declared with `SET_NULL`, `SET_DEFAULT`,
+  `SET(...)`, `DO_NOTHING` or a `DB_*` option now fails
+  `manage.py check`: clade cannot keep the paths reliably under them.
+  Declare `parent = descent(on_delete=...)` with an accepted value, then
+  run `manage.py clade_rebuild --check`.
+- `clade.E006`: a model that takes part in a shared channel through two
+  fields was accepted until 0.8.0, as the impact of this configuration had
+  not been fully analysed. It can put one pair of nodes in two value
+  groups, which the Affinity table refuses (`IntegrityError` on save); it
+  is refused from 0.9.0. Match the model on one field in every rule of
+  the channel, or give the rules distinct channel names.
+- `pip install django-clade[dev]` no longer exists; install
+  `django-clade`.
+- End of Python 3.11 support announced for October 2027.
+
+References:
+* [DD-005](https://gitlab.com/open-works/clade/-/work_items/5)
+* [DD-014](https://gitlab.com/open-works/clade/-/work_items/41)
+* [DD-018](https://gitlab.com/open-works/clade/-/work_items/88)
+* [DQ-017](https://gitlab.com/open-works/clade/-/work_items/78)
+* [DA-021](https://gitlab.com/open-works/clade/-/work_items/133)
+* [DQ-022](https://gitlab.com/open-works/clade/-/work_items/134)
+
 ---
 
 ## [0.8.0] — 2026-12-04
