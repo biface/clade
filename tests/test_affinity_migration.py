@@ -11,10 +11,16 @@
 # TestMigration0003DataIntegration reruns it on PostgreSQL / MariaDB.
 # `tox -e migrations` applies 0003 itself on a fresh database.
 #
-# Refs: #66, #109
+# TestMigration0003SelfContained checks that 0003 runs no code of clade
+# (#142): it imports Django only, and finds the symmetric self rules with
+# AffinityRule.get_target_model() made to fail.
+#
+# Refs: #66, #109, #133 (DA-021), #142
 # =============================================================================
 
+import ast
 import importlib
+import inspect
 from types import SimpleNamespace
 
 import pytest
@@ -22,7 +28,7 @@ from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.db import connection
 
-from clade.affinity import Affinity
+from clade.affinity import Affinity, AffinityRule
 from tests.models import AffinityRelay, AffinityTranslation
 
 migration_0003 = importlib.import_module("clade.migrations.0003_affinity_unique_pair")
@@ -108,3 +114,40 @@ class TestMigration0003Data:
 @pytest.mark.integration
 class TestMigration0003DataIntegration(TestMigration0003Data):
     """Same data steps on the real engine (PostgreSQL, or MariaDB in CI)."""
+
+
+class TestMigration0003SelfContained:
+    """0003 reads the rules as declared and runs no code of clade (#142)."""
+
+    @pytest.fixture(autouse=True)
+    def _no_rule_code(self, monkeypatch):
+        def refuse(rule):
+            raise AssertionError("0003 called AffinityRule.get_target_model()")
+
+        monkeypatch.setattr(AffinityRule, "get_target_model", refuse)
+
+    def test_imports_django_only(self):
+        tree = ast.parse(inspect.getsource(migration_0003))
+        modules = {
+            node.module if isinstance(node, ast.ImportFrom) else alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.Import, ast.ImportFrom))
+            for alias in node.names
+        }
+        assert modules
+        assert all(name.split(".")[0] == "django" for name in modules), modules
+
+    def test_symmetric_self_rules_found(self):
+        found = migration_0003._symmetric_self_rules()
+
+        assert ("tests", "affinitytranslation", "translation") in found
+        assert ("tests", "affinityrelay", "relay") not in found
+
+    @pytest.mark.django_db(transaction=True)
+    def test_mirrored_rows_removed(self):
+        for a, b in [(1, 2), (2, 1), (3, 1)]:
+            _row(AffinityTranslation, a, b, "translation")
+
+        migration_0003.remove_mirrored_rows(apps, _EDITOR)
+
+        assert _stored("translation") == [(1, 2, "v"), (1, 3, "v")]

@@ -24,7 +24,7 @@
 #                the plan names the index with an index condition.
 #   MariaDB      EXPLAIN gives a ref or range access through the index.
 #
-# Refs: DD-005 (#5), DD-018 (#88), DD-020 (#107), #118, #121
+# Refs: DD-005 (#5), DD-018 (#88), DT-020 (#107), #118, #121
 # =============================================================================
 
 import pytest

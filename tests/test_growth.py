@@ -8,7 +8,7 @@
 # The figures (growth_plot.py) need matplotlib, installed only by
 # `tox -e growth`: their tests are skipped elsewhere.
 #
-# Refs: DD-020 (#107), #111, #112
+# Refs: DT-020 (#107), #111, #112
 # =============================================================================
 
 from __future__ import annotations

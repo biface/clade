@@ -18,7 +18,7 @@
 # parent) and paths longer than max_length are refused before any write
 # (note of #126 on #122). The renamed path field of #116 is followed.
 #
-# Refs: DD-013 (#40), DD-020 (#107), #116, #122, #126
+# Refs: DD-013 (#40), DT-020 (#107), #116, #122, #126
 # =============================================================================
 
 import math

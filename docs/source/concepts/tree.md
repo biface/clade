@@ -245,7 +245,8 @@ field keeps its name.
 
 ### System checks
 
-Two checks run with `manage.py check`:
+Two checks run with `manage.py check` on the path field and `parent`
+({doc}`../reference/checks` lists every check of clade):
 
 - **`clade.W001`** (warning) — the path field lacks `blank=True`,
   `editable=False` or `db_index=True`, or `parent` is not a nullable,
@@ -291,8 +292,8 @@ them: see {ref}`perf-bypass`.
 ## Deletion strategies
 
 Deleting a node with children raises a question Clade doesn't answer for
-you implicitly: what happens to those children? Two `on_delete` callables
-are provided for the `parent` foreign key, so you choose per model:
+you implicitly: what happens to those children? The `parent` foreign key
+accepts four `on_delete` values, so you choose per model:
 
 - **`CASCADE`** (Django's built-in) — deletes the node and its entire
   subtree.
@@ -300,6 +301,16 @@ are provided for the `parent` foreign key, so you choose per model:
   to *its* parent (their grandparent), then deletes the node alone. The
   rest of each child's own subtree is untouched; only the immediate
   children move up one level.
+- **`PROTECT`** (Django's built-in) — refuses to delete a node that has
+  children (`ProtectedError`), even when they are deleted in the same call.
+- **`RESTRICT`** (Django's built-in) — refuses to delete a node whose
+  children would survive it (`RestrictedError`); deleting the node with
+  its whole subtree, in one `QuerySet.delete()`, is accepted.
+
+None of the four leaves a path to recompute row by row. Any other value
+(`SET_NULL`, `SET_DEFAULT`, `SET(...)`, `DO_NOTHING`, and the `DB_*`
+options of Django 6.1, which run in the database without the signals Clade
+relies on) is refused by the system check `clade.E005`.
 
 ```python
 from clade.deletion import ADOPT

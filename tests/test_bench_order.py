@@ -10,7 +10,7 @@
 # module measures its reads first, on a table compacted once built, then
 # its writes, those rewriting the whole table last.
 #
-# Refs: DD-020 (#107), #111, #122, #132
+# Refs: DT-020 (#107), #111, #122, #132
 # =============================================================================
 
 import pytest

@@ -1,7 +1,7 @@
 # =============================================================================
 # tests/benchmarks/_support.py — Shared machinery of the benchmark suite.
 #
-# Grids        N in geometric progression (ratio sqrt(10)), per DD-020.
+# Grids        N in geometric progression (ratio sqrt(10)), per DT-020.
 # Tables       empty_tables() / compact_tables() / analyze_tables(): each
 #              module owns its tables, built once per parameter, compacted,
 #              and emptied afterwards. Each module measures its reads
@@ -22,7 +22,7 @@
 # plus `machine_info["clade"]` (engine, server version, Django, clade,
 # bench_schema), added by tests/benchmarks/conftest.py.
 #
-# Refs: DD-020 (#107), DD-006 (#6), #111, #112
+# Refs: DT-020 (#107), DQ-006 (#6), #111, #112
 # =============================================================================
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from typing import Any, Callable
 from django.core.management.color import no_style
 from django.db import connection, transaction
 
-#: Tree and direct-group sizes: 10**2 to 10**5, three decades. DD-020 set
+#: Tree and direct-group sizes: 10**2 to 10**5, three decades. DT-020 set
 #: 10**4.5; 10**5 was added on 2026-11-30 (#112) so that the exponent of
 #: the last decade, which decides linear and polynomial classes, rests on
 #: points measured well above the fixed costs.

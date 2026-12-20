@@ -1,11 +1,11 @@
 # =============================================================================
-# tests/benchmarks/test_bench_tree.py — Tree operations (#111, DD-020).
+# tests/benchmarks/test_bench_tree.py — Tree operations (#111, DT-020).
 #
 # Three shapes, inserted with bulk_create() and given their paths by
 # rebuild_paths() (#122), which #111 allowed for the large fixtures: the
 # rows (keys, parents, paths) are those real saves give, which
 # tests/test_bench_builders.py checks against saves at small N. The
-# measured operations always go through real saves and signals (DD-006).
+# measured operations always go through real saves and signals (DQ-006).
 #
 #   chain     N nodes, each the child of the previous one (N = depth).
 #   flat      one root and N - 1 leaves.
@@ -34,7 +34,7 @@
 # emptied (untimed, in `prepare`); `check_paths` audits the consistent tree.
 # Neither exists in the baseline run: measured from the final run on.
 #
-# Refs: DD-020 (#107), DD-006 (#6), DD-013 (#40), DD-014 (#41), DD-016,
+# Refs: DT-020 (#107), DQ-006 (#6), DD-013 (#40), DD-014 (#41), DD-016,
 #       #111, #117, #122, #132
 # =============================================================================
 

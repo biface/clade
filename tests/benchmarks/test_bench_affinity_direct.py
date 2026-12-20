@@ -1,12 +1,12 @@
 # =============================================================================
 # tests/benchmarks/test_bench_affinity_direct.py — Direct Affinity group
-# (#111, DD-005, DD-020).
+# (#111, DD-005, DT-020).
 #
 # One BenchSource (`member`) matching N BenchTargets under the
 # `bench_direct` rule (shared=False, no closure): N Affinity rows. A second
 # source (`outsider`, tag NULL) is the one that joins the group.
 #
-# Built through real saves (DD-006), in an order that keeps the build
+# Built through real saves (DQ-006), in an order that keeps the build
 # linear: outsider, then the N targets (no source matches them yet), then
 # the member (one resync writing the N rows).
 #
@@ -21,7 +21,7 @@
 # measured first, then the writes, the rebuild (the whole group rewritten)
 # last.
 #
-# Refs: DD-005 (#5), DD-020 (#107), DD-006 (#6), #111, #122, #132
+# Refs: DD-005 (#5), DT-020 (#107), DQ-006 (#6), #111, #122, #132
 # =============================================================================
 
 from __future__ import annotations

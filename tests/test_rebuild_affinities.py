@@ -5,7 +5,7 @@
 # one join run by the database per rule — then the closure of the shared
 # channels, and writes only the difference. The reference is always what
 # saves produce: the same objects saved one by one through the real signals
-# (DD-006).
+# (DQ-006).
 #
 # The data set mixes every kind of rule: a shared channel with a consented
 # pivot and two source models ("geo"), a directed channel ("management"), a
@@ -13,13 +13,13 @@
 # self-referencing rule ("relay"), a ring of four models ("chain"), and the
 # value forms of #129 ("value_amount"). Some values differ only by case or
 # by a trailing space: the database decides whether they match, on save()
-# as in the rebuild (MariaDB's collations, DD-019), which is why the pairs
+# as in the rebuild (MariaDB's collations, DT-019), which is why the pairs
 # come from a join run by the database.
 #
 # Orphan rows — rows no declared rule can produce — are reported, and
 # deleted only with prune=True.
 #
-# Refs: DD-005 (#5), DD-018 (#88), DD-019 (#100), DD-020 (#107), #109, #121,
+# Refs: DD-005 (#5), DD-018 (#88), DT-019 (#100), DT-020 (#107), #109, #121,
 #       #122, #129
 # =============================================================================
 

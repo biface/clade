@@ -42,7 +42,7 @@
 #     can no longer be told apart. Sub-millisecond operations measured on
 #     a busy machine can be noisier than that.
 #
-# Refs: DD-020 (#107), #111, #112, #123
+# Refs: DT-020 (#107), #111, #112, #123
 # =============================================================================
 
 from __future__ import annotations

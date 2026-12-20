@@ -10,10 +10,13 @@
 # --prune also deletes the orphan Affinity rows, which a rebuild otherwise
 # reports and keeps: run --check first to see them.
 #
-# Refs: DD-020 (#107), #122
+# Refs: DT-020 (#107), #122
 # =============================================================================
 
 from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
 
 from django.apps import apps
 from django.core.management.base import BaseCommand, CommandError
@@ -23,18 +26,28 @@ from clade.fields import PathLengthError
 from clade.models import CladeNode
 from clade.rebuild import AffinityReport, PathReport, rebuild_affinities, rebuild_paths
 
+if TYPE_CHECKING:
+    from django.core.management.base import CommandParser
+    from django.db.models import Model
 
-def _label(model) -> str:
-    return model._meta.label
+
+def _label(model: type[Model]) -> str:
+    """``app_label.ModelName`` of *model*."""
+    # Without django-stubs, Model has no _meta (the metaclass sets it).
+    meta = model._meta  # type: ignore[reportAttributeAccessIssue]
+    return meta.label
 
 
 class Command(BaseCommand):
+    """``manage.py clade_rebuild``: rebuild or check paths and Affinity rows."""
+
     help = (
         "Rebuild the paths of CladeNode models and the Affinity rows of the "
         "declared rules, or check them with --check (exit status 1 on drift)."
     )
 
-    def add_arguments(self, parser) -> None:
+    def add_arguments(self, parser: CommandParser) -> None:
+        """Declare ``--model``, ``--check`` and ``--prune``."""
         parser.add_argument(
             "--model",
             action="append",
@@ -56,7 +69,21 @@ class Command(BaseCommand):
             ),
         )
 
-    def handle(self, *args, models=None, check=False, prune=False, **options):
+    def handle(
+        self,
+        *args: Any,
+        models: list[str] | None = None,
+        check: bool = False,
+        prune: bool = False,
+        **options: Any,
+    ) -> None:
+        """Rebuild (or check) the paths of each model, then the Affinity rows.
+
+        Raises:
+            CommandError: on incompatible options, an unknown model, a
+                path that cannot be rebuilt, or any drift under ``--check``
+                (exit status 1).
+        """
         if check and prune:
             raise CommandError(
                 "--check writes nothing: it cannot be used with --prune."
@@ -88,7 +115,8 @@ class Command(BaseCommand):
             raise CommandError("Drift found.", returncode=1)
         self.stdout.write("No drift." if not drift else "Rebuilt.")
 
-    def _resolve(self, label: str):
+    def _resolve(self, label: str) -> type[CladeNode]:
+        """Return the ``CladeNode`` model named *label*, or raise ``CommandError``."""
         try:
             model = apps.get_model(label)
         except (LookupError, ValueError) as exc:
@@ -98,6 +126,7 @@ class Command(BaseCommand):
         return model
 
     def _paths(self, report: PathReport, check: bool) -> None:
+        """Write the path report of one model."""
         verb = "to rewrite" if check else "rewritten"
         headroom = "-" if report.headroom is None else str(report.headroom)
         changed = report.drifted if check else report.written
@@ -117,6 +146,7 @@ class Command(BaseCommand):
             )
 
     def _affinities(self, report: AffinityReport, check: bool) -> None:
+        """Write the channels that drifted and the orphan rows."""
         for channel, counts in sorted(report.channels.items()):
             if not counts.drift:
                 continue
@@ -134,6 +164,7 @@ class Command(BaseCommand):
             )
 
 
-def _sample(keys) -> str:
+def _sample(keys: Sequence[Any]) -> str:
+    """The first ten of *keys*, comma-separated, for the report."""
     shown = ", ".join(str(key) for key in keys[:10])
     return shown + (", ..." if len(keys) > 10 else "")

@@ -1,0 +1,6 @@
+# Docstring coverage (#141) — installed by tox -e interrogate; the pre-push
+# environment takes interrogate from full.txt. Settings in
+# [tool.interrogate] of pyproject.toml.
+#
+# Refs: DQ-022 (#134), DQ-009 (#9), #141
+interrogate

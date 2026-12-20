@@ -2,8 +2,8 @@
 # clade/managers.py — Hierarchy query methods for CladeNode.
 #
 # NodeQuerySet   Custom QuerySet with hierarchy traversal methods.
-#                All methods return QuerySets (unordered by default).
-#                Callers apply .order_by(field_name) when order matters.
+#                All methods return QuerySets in the model's Meta.ordering
+#                (by path, from CladeNode, unless a subclass changes it).
 #
 # NodeManager    Manager that exposes NodeQuerySet methods at class level.
 #
@@ -26,7 +26,7 @@
 # LtreeField detection
 # --------------------
 # NodeQuerySet locates the LtreeField through get_path_field(), the
-# resolver shared with the path-maintenance signals (DD-020, #116). This
+# resolver shared with the path-maintenance signals (DT-020, #116). This
 # allows CladeNode subclasses to rename the field without breaking clade.
 # Exactly one LtreeField per model is enforced at runtime.
 #
@@ -39,11 +39,25 @@
 # filters parent_id on a value and uses its index, where a subquery hid
 # the value and let PostgreSQL walk a whole flat family.
 #
-# Refs: DD-003 (#3), DD-013 (#40), DD-015, DD-016 (#56), DD-020 (#107), #45,
-#       #115, #116, #131
+# Options by keyword only
+# -----------------------
+# cousins_of() takes ``degree``, affinities_of() and affinities_of_grouped()
+# take ``channel``, by keyword only, as across the public API (#138).
+#
+# Typing
+# ------
+# NodeQuerySet and NodeManager are generic in the node model, so that
+# Person.objects.ancestors_of(p) reads as a NodeQuerySet[Person] (#140).
+# Generic[_N] is spelled out: without django-stubs, Django's QuerySet and
+# Manager are not generic. Both accept a subscript at runtime.
+#
+# Refs: DT-003 (#3), DD-013 (#40), DT-015, DD-016 (#56), DT-020 (#107), #45,
+#       #115, #116, #131, #138, #140
 # =============================================================================
 
 from __future__ import annotations
+
+from typing import TYPE_CHECKING, Generic, Self, TypeVar, cast
 
 from django.db import connection, models
 from django.db.models import Subquery, Value
@@ -51,18 +65,36 @@ from django.db.models.functions import Length, Replace
 
 from clade.fields import LtreeField, NLevel, get_path_field
 
+if TYPE_CHECKING:
+    from django.db.models import ForeignKey, Model, QuerySet
 
-def _cached_parent(node):
+    from clade.models import CladeNode
+
+__all__ = ["NodeManager", "NodeQuerySet"]
+
+_N = TypeVar("_N", bound="CladeNode")
+
+
+def _parent_field(node: CladeNode) -> ForeignKey:
+    """The parent foreign key of *node*'s model."""
+    # Without django-stubs, Model has no _meta (the metaclass sets it).
+    meta = node._meta  # type: ignore[reportAttributeAccessIssue]
+    # get_field() is typed for any field; "parent" is descent()'s ForeignKey.
+    return cast("ForeignKey", meta.get_field("parent"))
+
+
+def _cached_parent(node: _N) -> _N | None:
     """*node*'s cached parent object, if it can stand for ``parent_id``.
 
     ``None`` when the parent is not cached, when the cache no longer
     matches ``parent_id``, or when the cached parent was deleted (Django
     sets its primary key to ``None``): never a query.
     """
-    field = node._meta.get_field("parent")
+    field = _parent_field(node)
     if not field.is_cached(node):
         return None
-    parent = field.get_cached_value(node)
+    # The parent of a node is a node of the same model.
+    parent = cast("_N | None", field.get_cached_value(node))
     if parent is None or parent.pk is None or parent.pk != node.parent_id:
         return None
     return parent
@@ -72,7 +104,7 @@ def _cached_parent(node):
 _UNKNOWN = object()
 
 
-def _grandparent_from_path(node):
+def _grandparent_from_path(node: CladeNode) -> object:
     """The key of *node*'s grandparent as its path names it (#131).
 
     Every label of a path is the key of a node (``_join()`` in
@@ -83,7 +115,9 @@ def _grandparent_from_path(node):
     was changed in memory. Never a query.
     """
     field = get_path_field(type(node))
-    path = node.__dict__.get(field.attname)
+    # Without django-stubs, Field.attname reads as str | None.
+    attname: str = field.attname  # type: ignore[reportAssignmentType]
+    path: str | None = vars(node).get(attname)
     if not path:
         return _UNKNOWN
     labels = path.split(".")
@@ -96,7 +130,7 @@ def _grandparent_from_path(node):
     return labels[-3] if len(labels) > 2 else None
 
 
-class NodeQuerySet(models.QuerySet):
+class NodeQuerySet(models.QuerySet[_N], Generic[_N]):
     """QuerySet with hierarchy traversal for CladeNode subclasses."""
 
     # ── LtreeField detection ──────────────────────────────────────────────────
@@ -113,7 +147,7 @@ class NodeQuerySet(models.QuerySet):
 
     # ── Traversal ─────────────────────────────────────────────────────────────
 
-    def ancestors_of(self, node):
+    def ancestors_of(self, node: _N) -> Self:
         """Return all ancestors of *node* (root to direct parent).
 
         On PostgreSQL, uses the native ltree ``@>`` operator via the
@@ -122,13 +156,15 @@ class NodeQuerySet(models.QuerySet):
         On other backends, builds a Python list of ancestor paths and
         issues a single ``IN`` query.
 
-        Returns an **unordered** QuerySet; call ``.order_by(field_name)``
-        for root-first ordering.
+        The QuerySet follows the model's ``Meta.ordering``: by path, root
+        first, as set by ``CladeNode`` unless a subclass changes it. Call
+        ``.order_by()`` for another order.
 
         Returns an empty QuerySet for root nodes (no ancestors).
         """
         field = self._path_field()
-        field_name: str = field.name  # type: ignore[assignment]
+        # Without django-stubs, Field.name reads as str | None.
+        field_name: str = field.name  # type: ignore[reportAssignmentType]
         node_path = getattr(node, field_name)
         if not node_path:
             return self.none()
@@ -142,26 +178,28 @@ class NodeQuerySet(models.QuerySet):
             return self.none()
         return self.filter(**{f"{field_name}__in": ancestor_paths})
 
-    def descendants_of(self, node):
+    def descendants_of(self, node: _N) -> Self:
         """Return all descendants of *node* (children, grandchildren, …).
 
         Uses the portable ``descends_from`` lookup: ltree ``<@`` on
         PostgreSQL, an index-friendly range on the path elsewhere — single
         SQL statement on every backend (#125).
 
-        Returns an **unordered** QuerySet; call ``.order_by(field_name)``
-        for depth-first ordering.
+        The QuerySet follows the model's ``Meta.ordering``: by path, depth
+        first, as set by ``CladeNode`` unless a subclass changes it. Call
+        ``.order_by()`` for another order.
 
         Returns an empty QuerySet for leaf nodes.
         """
         field = self._path_field()
-        field_name: str = field.name  # type: ignore[assignment]
+        # Without django-stubs, Field.name reads as str | None.
+        field_name: str = field.name  # type: ignore[reportAssignmentType]
         node_path = getattr(node, field_name)
         if not node_path:
             return self.none()
         return self.filter(**{f"{field_name}__descends_from": node_path})
 
-    def siblings_of(self, node):
+    def siblings_of(self, node: _N) -> Self:
         """Return nodes sharing the same parent as *node*.
 
         *node* itself is excluded from the result.
@@ -177,14 +215,15 @@ class NodeQuerySet(models.QuerySet):
             return self.none()
         return self.filter(parent_id=node.parent_id).exclude(pk=node.pk)
 
-    def root_of(self, node):
+    def root_of(self, node: _N) -> Self:
         """Return the root of the tree containing *node*.
 
         If *node* is already the root, returns a QuerySet containing
         *node* itself.
         """
         field = self._path_field()
-        field_name: str = field.name  # type: ignore[assignment]
+        # Without django-stubs, Field.name reads as str | None.
+        field_name: str = field.name  # type: ignore[reportAssignmentType]
         node_path = getattr(node, field_name)
         if not node_path:
             return self.none()
@@ -193,7 +232,7 @@ class NodeQuerySet(models.QuerySet):
 
     # ── Extended kinship (DD-016, #56) ────────────────────────────────────────
 
-    def piblings_of(self, node):
+    def piblings_of(self, node: _N) -> Self:
         """Return siblings of *node*'s parent (gender-neutral aunt/uncle).
 
         Fixed degree only in v0.4.0 — no "grand-pibling" (see DD-016).
@@ -224,7 +263,7 @@ class NodeQuerySet(models.QuerySet):
             if parent.parent_id is None:
                 return self.none()
             return self.filter(parent_id=parent.parent_id).exclude(pk=parent.pk)
-        if not node._meta.get_field("parent").is_cached(node):
+        if not _parent_field(node).is_cached(node):
             grandparent = _grandparent_from_path(node)
             if grandparent is None:
                 return self.none()
@@ -234,7 +273,7 @@ class NodeQuerySet(models.QuerySet):
         grandparent = manager.filter(pk=node.parent_id).values("parent_id")[:1]
         return self.filter(parent_id=Subquery(grandparent)).exclude(pk=node.parent_id)
 
-    def niblings_of(self, node):
+    def niblings_of(self, node: _N) -> Self:
         """Return children of *node*'s siblings (gender-neutral nephew/niece).
 
         Fixed degree only in v0.4.0 (see DD-016). Implemented as
@@ -246,7 +285,7 @@ class NodeQuerySet(models.QuerySet):
         """
         return self.filter(parent__in=self.siblings_of(node))
 
-    def cousins_of(self, node, degree: int = 2):
+    def cousins_of(self, node: _N, *, degree: int = 2) -> Self:
         """Return nodes sharing a common ancestor exactly *degree* levels
         above *node*, at the same depth as *node* (**symmetric degree**,
         not genealogical ``degree``/``removed`` — see DD-016).
@@ -272,7 +311,8 @@ class NodeQuerySet(models.QuerySet):
             raise ValueError(f"degree must be >= 1, got {degree!r}")
 
         field = self._path_field()
-        field_name: str = field.name  # type: ignore[assignment]
+        # Without django-stubs, Field.name reads as str | None.
+        field_name: str = field.name  # type: ignore[reportAssignmentType]
         node_path = getattr(node, field_name)
         if not node_path:
             return self.none()
@@ -304,33 +344,45 @@ class NodeQuerySet(models.QuerySet):
         ).filter(_dots=len(parts) - 1)
 
 
-class NodeManager(models.Manager):
+class NodeManager(
+    # Without django-stubs, Manager takes no type argument.
+    models.Manager[_N],  # type: ignore[reportInvalidTypeArguments]
+    Generic[_N],
+):
     """Manager that surfaces NodeQuerySet methods at the class level."""
 
-    def get_queryset(self):
+    def get_queryset(self) -> NodeQuerySet[_N]:
+        """Return a ``NodeQuerySet`` on the manager's model and database."""
         return NodeQuerySet(self.model, using=self._db)
 
     # Proxy methods — enable ConcreteModel.objects.ancestors_of(node)
 
-    def ancestors_of(self, node):
+    def ancestors_of(self, node: _N) -> NodeQuerySet[_N]:
+        """Shortcut for ``get_queryset().ancestors_of()``."""
         return self.get_queryset().ancestors_of(node)
 
-    def descendants_of(self, node):
+    def descendants_of(self, node: _N) -> NodeQuerySet[_N]:
+        """Shortcut for ``get_queryset().descendants_of()``."""
         return self.get_queryset().descendants_of(node)
 
-    def siblings_of(self, node):
+    def siblings_of(self, node: _N) -> NodeQuerySet[_N]:
+        """Shortcut for ``get_queryset().siblings_of()``."""
         return self.get_queryset().siblings_of(node)
 
-    def root_of(self, node):
+    def root_of(self, node: _N) -> NodeQuerySet[_N]:
+        """Shortcut for ``get_queryset().root_of()``."""
         return self.get_queryset().root_of(node)
 
-    def piblings_of(self, node):
+    def piblings_of(self, node: _N) -> NodeQuerySet[_N]:
+        """Shortcut for ``get_queryset().piblings_of()``."""
         return self.get_queryset().piblings_of(node)
 
-    def niblings_of(self, node):
+    def niblings_of(self, node: _N) -> NodeQuerySet[_N]:
+        """Shortcut for ``get_queryset().niblings_of()``."""
         return self.get_queryset().niblings_of(node)
 
-    def cousins_of(self, node, degree: int = 2):
+    def cousins_of(self, node: _N, *, degree: int = 2) -> NodeQuerySet[_N]:
+        """Shortcut for ``get_queryset().cousins_of()``."""
         return self.get_queryset().cousins_of(node, degree=degree)
 
     # ── Affinity (DD-005, #70) ──────────────────────────────────────────────
@@ -338,12 +390,16 @@ class NodeManager(models.Manager):
     # (clade.affinity.Affinity), not self.model — logic lives in
     # clade/affinity.py, these are thin proxies.
 
-    def affinities_of(self, node, channel: str | None = None):
+    def affinities_of(self, node: _N, *, channel: str | None = None) -> QuerySet[Model]:
+        """Same as :func:`clade.affinity.affinities_of`."""
         from clade.affinity import affinities_of
 
         return affinities_of(node, channel=channel)
 
-    def affinities_of_grouped(self, node, channel: str | None = None):
+    def affinities_of_grouped(
+        self, node: _N, *, channel: str | None = None
+    ) -> dict[type[Model], QuerySet[Model]]:
+        """Same as :func:`clade.affinity.affinities_of_grouped`."""
         from clade.affinity import affinities_of_grouped
 
         return affinities_of_grouped(node, channel=channel)

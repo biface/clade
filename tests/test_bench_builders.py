@@ -8,7 +8,7 @@
 # saves: same keys, same parents, same paths, and the next key free for the
 # measured creations. Checked here, in the standard suite, at small N.
 #
-# Refs: DD-020 (#107), #111, #122
+# Refs: DT-020 (#107), #111, #122
 # =============================================================================
 
 import pytest

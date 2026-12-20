@@ -14,9 +14,14 @@
 #     prefix per deleted node with surviving descendants, deepest first;
 #     a stale in-memory instance still rewrites its real subtree, and the
 #     plan of a deletion that failed is never run later (#114).
+#   - PROTECT and RESTRICT (#139): a refused deletion leaves every path
+#     unchanged; an accepted one leaves no surviving descendant, so the
+#     paths of the remaining nodes stay as they were, and the path
+#     maintenance reads nothing after the DELETE.
 #
-# The multi-parent and path-rewrite cases also run on PostgreSQL and
-# MariaDB, through subclasses marked ``integration`` (#114).
+# The multi-parent, path-rewrite, PROTECT and RESTRICT cases also run on
+# PostgreSQL and MariaDB, through subclasses marked ``integration`` (#114,
+# #139).
 #
 # Reference tree (AdoptNode):
 #     A (root)
@@ -26,18 +31,19 @@
 #     │   └── E
 #     └── C
 #
-# Refs: DD-014 (#41), #43, #44, #49, #108, #114
+# Refs: DD-014 (#41), #43, #44, #49, #108, #114, #139
 # =============================================================================
 
 import gc
 
 import pytest
 from django.db import DEFAULT_DB_ALIAS, connection, transaction
+from django.db.models import ProtectedError, RestrictedError
 from django.db.models.deletion import Collector
 from django.db.models.signals import pre_delete
 
 from clade.deletion import ADOPT
-from tests.models import AdoptNode
+from tests.models import AdoptNode, ProtectNode, RestrictNode
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -422,3 +428,117 @@ class TestAdoptPathRewrite:
 @pytest.mark.integration
 class TestAdoptPathRewriteOnEngine(TestAdoptPathRewrite):
     """The same cases on PostgreSQL and MariaDB."""
+
+
+# ---------------------------------------------------------------------------
+# PROTECT and RESTRICT (#139)
+# ---------------------------------------------------------------------------
+#
+# The two other values clade.E005 accepts. Neither leaves a surviving
+# descendant of a deleted node: PROTECT refuses any deletion of a node with
+# children, RESTRICT refuses it unless the children are deleted as well.
+# Same reference tree as above, on ProtectNode or RestrictNode.
+
+_REFUSAL = {ProtectNode: ProtectedError, RestrictNode: RestrictedError}
+
+
+@pytest.fixture(params=[ProtectNode, RestrictNode], ids=["PROTECT", "RESTRICT"])
+def guarded_tree(request, db):
+    """``(model, nodes)``: the reference tree on ProtectNode or RestrictNode."""
+    model = request.param
+    a = model.objects.create(name="A")
+    b = model.objects.create(name="B", parent=a)
+    c = model.objects.create(name="C", parent=a)
+    d = model.objects.create(name="D", parent=b)
+    e = model.objects.create(name="E", parent=b)
+    g = model.objects.create(name="G", parent=d)
+    return model, {"A": a, "B": b, "C": c, "D": d, "E": e, "G": g}
+
+
+def _stored(model):
+    """``{name: (parent_id, path)}`` of every stored node of ``model``."""
+    return {
+        name: (parent_id, path)
+        for name, parent_id, path in model.objects.values_list(
+            "name", "parent_id", "path"
+        )
+    }
+
+
+@pytest.mark.django_db
+class TestGuardedDelete:
+    """PROTECT and RESTRICT leave the stored paths unchanged."""
+
+    def test_node_with_children_is_refused(self, guarded_tree, delete_mode):
+        model, nodes = guarded_tree
+        before = _stored(model)
+
+        with pytest.raises(_REFUSAL[model]):
+            if delete_mode == "queryset":
+                model.objects.filter(pk=nodes["B"].pk).delete()
+            else:
+                model.objects.get(pk=nodes["B"].pk).delete()
+
+        assert _stored(model) == before
+
+    def test_leaf_deletion_keeps_the_other_paths(self, guarded_tree):
+        model, nodes = guarded_tree
+        before = _stored(model)
+
+        model.objects.get(pk=nodes["G"].pk).delete()
+
+        del before["G"]
+        assert _stored(model) == before
+        connection.check_constraints()
+
+    def test_whole_subtree(self, guarded_tree):
+        """B with all its descendants in one QuerySet.delete(): PROTECT
+        still refuses (D, E and G are protected by B's deletion), RESTRICT
+        accepts, as every restricted child is deleted too."""
+        model, nodes = guarded_tree
+        before = _stored(model)
+        subtree = [nodes[name].pk for name in ("B", "D", "E", "G")]
+
+        if model is ProtectNode:
+            with pytest.raises(ProtectedError):
+                model.objects.filter(pk__in=subtree).delete()
+            assert _stored(model) == before
+            return
+
+        model.objects.filter(pk__in=subtree).delete()
+
+        assert _stored(model) == {name: before[name] for name in ("A", "C")}
+        connection.check_constraints()
+
+
+@pytest.mark.integration
+class TestGuardedDeleteOnEngine(TestGuardedDelete):
+    """The same cases on PostgreSQL and MariaDB."""
+
+
+@pytest.mark.django_db
+class TestGuardedDeleteQueries:
+    """No path read after the DELETE: no descendant can survive (#139).
+
+    Deleting a leaf costs Django's read of its children (empty) and the
+    DELETE; the path maintenance adds nothing.
+    """
+
+    def test_leaf(self, guarded_tree, django_assert_num_queries):
+        model, nodes = guarded_tree
+        leaf = model.objects.get(pk=nodes["G"].pk)
+
+        with django_assert_num_queries(2):
+            leaf.delete()
+
+    def test_restrict_subtree(self, db, django_assert_num_queries):
+        """B, D and G deleted together: Django's read of the batch, its read
+        of their children and the DELETE; no read per deleted node."""
+        a = RestrictNode.objects.create(name="A")
+        b = RestrictNode.objects.create(name="B", parent=a)
+        d = RestrictNode.objects.create(name="D", parent=b)
+        RestrictNode.objects.create(name="G", parent=d)
+        subtree = RestrictNode.objects.filter(name__in=["B", "D", "G"])
+
+        with django_assert_num_queries(3):
+            subtree.delete()

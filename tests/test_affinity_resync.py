@@ -9,7 +9,9 @@
 # Every case compares the rows left by the save with a reference: the rows
 # a full resync produces from the stored state — every row deleted, then
 # every node reloaded and synchronised from scratch, as v0.7.0 did on each
-# save. The reference is computed inside a savepoint rolled back at once.
+# save. The reference is computed inside a nested atomic block marked for
+# rollback: a savepoint rolled back at once, written without
+# transaction.savepoint(), which Django 6.1 deprecates (#136).
 #
 # A field left out of update_fields is not written: its rows must keep
 # describing the stored value. v0.7.0 resynchronised from the in-memory
@@ -17,7 +19,7 @@
 #
 # These cases also run on PostgreSQL and MariaDB.
 #
-# Refs: DD-005 (#5), DD-018 (#88), DD-020 (#107), #109, #119
+# Refs: DD-005 (#5), DD-018 (#88), DT-020 (#107), #109, #119, #136
 # =============================================================================
 
 import pytest
@@ -68,15 +70,14 @@ def _reference_rows():
     No snapshot is set on the reloaded nodes, so ``on_affinity_save``
     synchronises every rule of each of them.
     """
-    sid = transaction.savepoint()
-    try:
+    with transaction.atomic():
         Affinity.objects.all().delete()
         for model in set(_source_registry) | set(_target_registry):
             for node in model._default_manager.all():
                 on_affinity_save(model, node, created=False)
-        return _rows()
-    finally:
-        transaction.savepoint_rollback(sid)
+        rows = _rows()
+        transaction.set_rollback(True)
+    return rows
 
 
 def _assert_rows_as_reference():

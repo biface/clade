@@ -21,10 +21,18 @@
 #
 # dispatch_uid prevents duplicate connections if the app is reloaded.
 #
-# Refs: DD-005 (#5), DD-009 (#9), DD-013 (#40), DD-020 (#107), #44, #116
+# Refs: DD-005 (#5), DQ-009 (#9), DD-013 (#40), DT-020 (#107), DA-021 (#133),
+#       #44, #116, #139, #143
 # =============================================================================
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
 from django.apps import AppConfig
+
+if TYPE_CHECKING:
+    from django.db.models import Model
 
 
 def _register_affinity_rules_meta_option() -> None:
@@ -46,7 +54,7 @@ def _register_affinity_rules_meta_option() -> None:
 
     This relies on an undocumented Django internal (the module-level
     ``DEFAULT_NAMES`` tuple, not a public API) — a known point of
-    fragility to re-verify on Django version upgrades (see DD-009
+    fragility to re-verify on Django version upgrades (see DQ-009
     progressive support matrix).
     """
     from django.db.models import options
@@ -59,11 +67,21 @@ _register_affinity_rules_meta_option()
 
 
 class CladeConfig(AppConfig):
+    """Application configuration of clade: wires signals and system checks."""
+
     name = "clade"
-    default_auto_field = "django.db.models.BigAutoField"  # type: ignore[assignment]
-    # django-stubs types default_auto_field as cached_property — known limitation.
+    # Without django-stubs, AppConfig.default_auto_field reads as a
+    # cached_property.
+    default_auto_field = (
+        "django.db.models.BigAutoField"  # type: ignore[reportAssignmentType]
+    )
 
     def ready(self) -> None:
+        """Connect the path and Affinity signals, register the system checks.
+
+        Runs once the app registry is loaded, so that every concrete
+        ``CladeNode`` subclass and every ``Meta.affinity_rules`` is known.
+        """
         from django.core.checks import register as register_check
         from django.db.models.signals import class_prepared, post_delete, post_save
 
@@ -73,15 +91,19 @@ class CladeConfig(AppConfig):
             check_affinity_channel_uniqueness,
             check_affinity_field_types,
             check_affinity_shared_channel_consent,
+            check_affinity_shared_channel_fields,
+            check_parent_on_delete,
             check_path_fields,
             check_path_ordering,
         )
         from clade.models import CladeNode
         from clade.signals import on_cladenode_delete, on_cladenode_save
 
-        def connect(model) -> None:
+        def connect(model: type[Model]) -> None:
             """Register path-maintenance signals for one concrete model."""
-            uid = model._meta.label  # e.g. "myapp.Department"
+            # Without django-stubs, Model has no _meta (the metaclass sets it).
+            meta = model._meta  # type: ignore[reportAttributeAccessIssue]
+            uid = meta.label  # e.g. "myapp.Department"
             post_save.connect(
                 on_cladenode_save,
                 sender=model,
@@ -95,14 +117,14 @@ class CladeConfig(AppConfig):
                 weak=False,
             )
 
-        def on_class_prepared(sender, **kwargs) -> None:
+        def on_class_prepared(sender: type[Model], **kwargs: Any) -> None:
             """Connect signals when a new CladeNode subclass is declared."""
-            if (
-                sender is not CladeNode
-                and hasattr(sender, "_meta")
-                and not sender._meta.abstract
-                and issubclass(sender, CladeNode)
-            ):
+            if sender is CladeNode or not issubclass(sender, CladeNode):
+                return
+            # A class without _meta is skipped; without django-stubs, Model
+            # declares no _meta anyway (the metaclass sets it).
+            meta = getattr(sender, "_meta", None)
+            if meta is not None and not meta.abstract:
                 connect(sender)
 
         # 1. Future subclasses (dynamic models, test factories).
@@ -124,15 +146,20 @@ class CladeConfig(AppConfig):
 
         # 4. Affinity checks — clade.E001 (channel uniqueness), clade.E002
         #    (field-type allowlist), clade.E003 (shared-channel consent,
-        #    DD-018). Run at `manage.py check` / CI startup.
+        #    DD-018), clade.E006 (one field per model at a consenting
+        #    junction, #143). Run at `manage.py check` / CI startup.
         # Each check function returns Error(..., id="clade.EXXX") objects —
         # register() itself takes no id kwarg, only optional tags.
         register_check(check_affinity_channel_uniqueness)
         register_check(check_affinity_field_types)
         register_check(check_affinity_shared_channel_consent)
+        register_check(check_affinity_shared_channel_fields)
 
         # 5. Path field and parent checks — clade.W001 (canonical
         #    attributes), clade.E004 (renamed path field still ordered on
-        #    "path"), DD-020 (#116).
+        #    "path"), DT-020 (#116).
         register_check(check_path_fields)
         register_check(check_path_ordering)
+
+        # 6. on_delete of the parent foreign key — clade.E005 (DA-021, #139).
+        register_check(check_parent_on_delete)

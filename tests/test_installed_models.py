@@ -15,7 +15,7 @@
 # on the collector. The system checks still walk every subclass: their own
 # tests declare faulty models that way (tests/test_affinity.py).
 #
-# Refs: DD-005 (#5), DD-020 (#107), #120, #122
+# Refs: DD-005 (#5), DT-020 (#107), #120, #122
 # =============================================================================
 
 from io import StringIO

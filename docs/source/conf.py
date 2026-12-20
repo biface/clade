@@ -4,12 +4,12 @@
 # #79: project metadata, Furo theme, MyST-Parser, logo (scaffold).
 # #80: Django app registry wired for autodoc. Reuses tests.settings — no
 # bespoke fourth settings module alongside tests.settings /
-# tests.settings_integration / tests.settings_integration_local (DD-017).
+# tests.settings_integration / tests.settings_integration_local (DQ-017).
 # Repo root and src/ added to sys.path so `tests` and `clade` are importable
 # from docs/source/. Three levels up from this file: source -> docs -> repo
 # root (docs/source split introduced after #79's initial scaffold).
 #
-# Refs: DD-017 (#78), #79, #80
+# Refs: DQ-017 (#78), #79, #80
 # =============================================================================
 
 import os

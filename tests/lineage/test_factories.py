@@ -7,7 +7,7 @@
 # frozen copy of the v0.7.0 declaration, and the migration autodetector run
 # between a v0.7.0 state of SimpleNode and its current state.
 #
-# Refs: DD-012 (#39), DD-014 (#41), DD-015 (#51), DD-020 (#107), #116
+# Refs: DA-012 (#39), DD-014 (#41), DT-015 (#51), DT-020 (#107), #116
 # =============================================================================
 
 import pytest

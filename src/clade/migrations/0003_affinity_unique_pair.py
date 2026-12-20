@@ -11,24 +11,33 @@
 # 2. remove_mirrored_rows (data, symmetric self-referencing rules only)
 #        A rule targeting its own model on the same field wrote each pair
 #        in both orientations. The row with object_id_a < object_id_b is
-#        kept; a remaining row in the other orientation is flipped. Which
-#        rules are symmetric is read from the live models'
+#        kept; a remaining row in the other orientation is flipped.
+#        Mirrored rows of directed rules (local_field != target_field) are
+#        distinct facts and are left alone.
+#        Which rules are symmetric is read from the live models'
 #        Meta.affinity_rules: the migration state does not carry this
-#        option. Mirrored rows of directed rules (local_field !=
-#        target_field) are distinct facts and are left alone.
+#        option, and the rows alone cannot tell a symmetric rule from a
+#        directed one. Only the declared attributes are read (to,
+#        local_field, target_field, channel), and ``to`` is resolved here
+#        with the app registry: the migration runs no code of clade, and
+#        depends only on the declared attributes, public with
+#        Meta.affinity_rules (DA-021, #142).
 # 3. AlterField is_derived
 #        help_text only, no SQL: brings the migration state in line with
 #        the model (0002 still named a clade/closure.py that never
 #        existed), so makemigrations --check is clean.
 # 4. AddConstraint clade_affinity_unique_pair
 #
-# Reverse: the constraint is dropped; removed rows are not restored, the
-# next save of an affected instance recreates whatever its rules imply.
+# Reverse: the constraint is dropped; removed rows are not restored. Exact
+# duplicates carried nothing, and the orientation kept still describes each
+# symmetric pair. A save does not rewrite the rows of unchanged rule fields
+# (#119): rebuild_affinities() or ``manage.py clade_rebuild`` rewrites the
+# rows from the rules (#122).
 #
 # Pk lists are read first and deleted by chunks: MariaDB refuses a DELETE
 # whose subquery reads the table being deleted from (error 1093).
 #
-# Refs: DD-005 (#5), #66, #109
+# Refs: DD-005 (#5), DA-021 (#133), #66, #109, #119, #122, #142
 # =============================================================================
 
 from django.apps import apps as global_apps
@@ -51,7 +60,12 @@ def _delete_pks(queryset, pks):
 
 
 def _symmetric_self_rules():
-    """``(app_label, model_name, channel)`` of every symmetric self rule."""
+    """``(app_label, model_name, channel)`` of every symmetric self rule.
+
+    A rule is symmetric when it targets its own model on the same field.
+    ``to`` is resolved as ``AffinityRule`` resolves it, by
+    ``apps.get_model()``; a rule whose ``to`` does not resolve is skipped.
+    """
     found = []
     for model in global_apps.get_models():
         meta = model._meta
@@ -59,8 +73,8 @@ def _symmetric_self_rules():
             if rule.local_field != rule.target_field:
                 continue
             try:
-                target = rule.get_target_model()
-            except LookupError:
+                target = global_apps.get_model(rule.to)
+            except (LookupError, ValueError):
                 continue
             if target is model:
                 found.append((meta.app_label, meta.model_name, rule.channel))

@@ -17,13 +17,13 @@
 # Run with:
 #   tox -e integration              (local — settings_integration_local.py)
 #   tox -e integration-ci           (CI    — settings_integration.py + env var)
-#   tox -e integration-mariadb-ci   (CI only — MariaDB, DD-019: runs unmodified)
+#   tox -e integration-mariadb-ci   (CI only — MariaDB, DT-019: runs unmodified)
 #
 # Marker: @pytest.mark.integration
 # Requires: PostgreSQL ≥ 14, clade_test database (ltree not required by
 # Affinity itself, but already enabled for the tree/kinship parity suite).
 #
-# Refs: DD-005 (#5), DD-011 (#32), #74
+# Refs: DD-005 (#5), DQ-011 (#32), #74
 # =============================================================================
 
 import pytest
