@@ -12,7 +12,7 @@
 # inside a transaction, and CREATE INDEX CONCURRENTLY must run outside one.
 # The PostgreSQL cases run through the subclass marked ``integration``.
 #
-# Refs: DD-015 (#51), DD-020 (#107), #116, #117
+# Refs: DT-015 (#51), DT-020 (#107), #116, #117
 # =============================================================================
 
 from contextlib import contextmanager

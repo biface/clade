@@ -7,7 +7,7 @@
 # to is_derived=False — every v0.5.0 row is direct by construction.
 #
 # Identical DDL on every backend: a plain BooleanField, no conditional
-# DDL involved (DD-015's pattern does not apply here — see 0001_affinity.py).
+# DDL involved (DT-015's pattern does not apply here — see 0001_affinity.py).
 #
 # `default=False` needs a targeted type: ignore — django-stubs types
 # BooleanField's `default` param as `type[NOT_PROVIDED]` only in this

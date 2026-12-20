@@ -7,7 +7,7 @@ the development environment and how to submit changes.
 
 ## Prerequisites
 
-- Python 3.10 or later
+- Python 3.11 or later
 - [uv](https://github.com/astral-sh/uv), which manages the local environment
   and runs [tox](https://tox.wiki/) with [tox-uv](https://github.com/tox-dev/tox-uv)
   through `uvx`: neither needs to be installed
@@ -28,12 +28,12 @@ cd clade
 uv sync              # or uv sync -p 3.14 to choose the interpreter
 ```
 
-`uv sync` creates `.venv` with the project and its runtime dependencies
-only. `[tool.uv] constraint-dependencies` in `pyproject.toml` keeps Django
-there on the tested release (5.2 LTS); it applies to uv's resolution, never
-to the published package. `uv.lock` stays local (gitignored). The toolchain
-— linters, type checker, tests, coverage, documentation — runs through
-tox, never from `.venv`.
+`uv sync` creates `.venv` with the project and Django only, at the latest
+release, since the package sets no upper bound. There is no development
+extra: the toolchain — linters, type checkers, tests, coverage,
+documentation — runs through tox, never from `.venv`, and each tox
+environment installs what it needs. `uv.lock` stays local (gitignored).
+Point your IDE's interpreter at `.venv`.
 
 ---
 
@@ -52,26 +52,90 @@ tox-uv itself. In the rest of this document, `tox` stands for
 the same way.
 
 ```bash
-tox -e pre-push     # full chain: format + quality + tests + coverage
-tox -e flake8       # flake8 — lint
-tox -e black-check  # black — format check
-tox -e isort-check  # isort — import order check
-tox -e basedpyright # basedpyright — type checking
-tox -e bandit       # bandit — security analysis
-tox -e py312        # pytest — one Python version: py310 to py314, one CI job each
-tox -e coverage     # pytest + coverage report (editable install)
+tox -e pre-push              # full chain: format + quality + tests + coverage
+tox -e flake8                # flake8 — lint
+tox -e black-check           # black — format check
+tox -e isort-check           # isort — import order check
+tox -e basedpyright          # basedpyright — strict, with django-stubs
+tox -e basedpyright-nostubs  # basedpyright — standard, without django-stubs
+tox -e bandit                # bandit — security analysis
+tox -e interrogate           # interrogate — docstring coverage, 100 %
+tox -e docs                  # Sphinx build, warnings as errors
+tox -e py312                 # pytest — py311 to py314, on Django 5.2 LTS
+tox -e py312-djlatest        # pytest — py312 to py314, on the latest Django
+tox -e coverage              # pytest + coverage report (editable install)
 ```
 
-All environments must pass before opening a merge request.
+`pre-push` runs, in order: black and isort, both basedpyright runs,
+flake8, the format checks, bandit, interrogate, the tests in every
+environment of `.tox-config/versions.txt` (Django 5.2 LTS on Python 3.11
+to 3.14, the latest Django release on Python 3.12 to 3.14), then coverage.
+It must pass before opening a merge request, and
+`tox -e integration` too (see [Integration tests](#integration-tests)).
+
+### What the pipeline runs
+
+GitLab's compute minutes are counted, so the pipeline runs less on a push
+to a working branch than on a merge request:
+
+- every push and merge request: `check:quality` (both basedpyright runs,
+  flake8, black, isort, bandit, interrogate, docs), `test:py312` and
+  `test:py314-djlatest`;
+- merge requests, `main`, `staging/*` and version tags: the seven test
+  jobs; coverage on `main`, on merge requests into `main` and on version
+  tags;
+- version tags: the integration jobs (PostgreSQL, MariaDB), the package
+  build and its publication.
+
+`pre-push` is the complete reference: run it locally rather than counting
+on the pipeline to find a failure.
+
+### Type checking
+
+clade ships `py.typed` and is checked by basedpyright in two runs, both
+blocking:
+
+- `basedpyright`, with `django-stubs`: the reference run, strict mode on
+  `src/clade`, migrations excluded;
+- `basedpyright-nostubs`, without them: standard mode, through
+  `.tox-config/pyright-nostubs.json`. Without the stubs Django is untyped,
+  so strict mode would report every use of it; standard mode still catches
+  code that depends on a name only the stubs know.
+
+The settings live in `[tool.basedpyright]` of `pyproject.toml`; the
+run without stubs overrides only what it must. Nothing is relaxed
+globally. A line that cannot be typed takes one of two ignores, each with
+a comment saying why:
+
+- `# pyright: ignore[<rule>]` — a gap in `django-stubs`, or a rule set
+  aside at one line, for the run with the stubs; it is reported once it
+  is no longer needed (`reportUnnecessaryTypeIgnoreComment`);
+- `# type: ignore[<rule>]`, with the pyright rule name — Django read
+  without stubs, for the run without them only; the run with the stubs
+  disregards these comments.
+
+`tests/` is not type-checked.
+
+### Docstrings
+
+`interrogate` requires a docstring on every class, function and method of
+`src/clade`, private ones included: 100 %, migrations excluded. `__init__`,
+special methods, nested functions and nested classes (`Meta`) are not
+counted. Modules are not counted either: the header of every file of the
+repository, tests included, is a comment block saying what the file does
+and which decisions and issues it follows, not a module docstring. The
+docstrings feed the API reference and the internals page of the
+documentation.
 
 ### The `scale` marker
 
 The query-count cases at N = 1,000 (`tests/test_query_counts.py`) and the
 large-batch cases of `tests/test_batching.py` are marked `scale`. Their
 result does not depend on the Python version and they take several seconds,
-so they run once per pipeline, in `py312` and `coverage`; `py310`, `py311`,
-`py313` and `py314` deselect them. Run them locally with `tox -e py312`, or
-alone with `pytest -m "scale and not integration"`.
+so they run once, in `py312` and `coverage`, on Django 5.2 LTS; every
+other environment, the latest-Django ones included, deselects them. Run
+them locally with `tox -e py312`, or alone with
+`pytest -m "scale and not integration"`.
 
 Mark a new test `scale` when its result does not depend on the Python
 version and it takes more than a few seconds.
@@ -96,7 +160,9 @@ grow with N sends the same number at N = 10 and N = 1,000.
 ## Integration tests
 
 Integration tests run against a real PostgreSQL instance with the `ltree`
-extension. They are run locally only until v1.0.0 (DD-011).
+extension. Run them locally before a merge request; the pipeline runs them
+on version tags, on PostgreSQL and on MariaDB
+([DQ-011](https://gitlab.com/open-works/clade/-/work_items/32)).
 
 ### PostgreSQL setup
 
@@ -167,9 +233,10 @@ tox -e integration
 CLADE_DB_PASSWORD=your_password tox -e integration-ci
 ```
 
-The `integration-ci` environment is used by the GitLab scheduled pipeline
-from v1.0.0 (DD-011), with `CLADE_DB_PASSWORD` declared as a masked variable
-in the repository settings.
+The `integration-ci` environment is the one the `integrate:postgresql` job
+runs, with `CLADE_DB_PASSWORD` declared as a masked variable in the
+repository settings. MariaDB is checked in CI only
+(`integrate:mariadb`, `tox -e integration-mariadb-ci`).
 
 ---
 
@@ -240,9 +307,10 @@ growth over the whole range; linear and polynomial on the exponent of the
 approximation a + b·N^k, which sets the fixed cost apart.
 
 In CI, the job `benchmark:mariadb` runs the same suite on MariaDB
-(`tox -e benchmark-mariadb-ci`) on version tags and on scheduled pipelines
-whose schedule sets `CLADE_BENCHMARK=1`. It never blocks a pipeline and keeps
-the JSON report as an artifact.
+(`tox -e benchmark-mariadb-ci`) only on the scheduled pipelines whose
+schedule sets `CLADE_BENCHMARK=1`, not on version tags: a run costs tens of
+compute minutes, and a release is validated by the integration jobs. It
+never blocks a pipeline and keeps the JSON report as an artifact.
 
 ---
 
@@ -251,7 +319,7 @@ the JSON report as an artifact.
 Follow the project branching strategy:
 
 ```
-feature/short-description  →  update/x.y.z  →  staging  →  main
+feature/short-description  →  update/x.y.z  →  staging/x.y.z  →  main
 ```
 
 Branch name examples:
@@ -268,12 +336,15 @@ Follow the [Conventional Commits](https://www.conventionalcommits.org/) format:
 ```
 type(scope): short description
 
-Optional body explaining the why, not the what.
+Body explaining why, and what the change does.
 
 Refs: #42
 ```
 
-Types: `feat`, `fix`, `docs`, `chore`, `ci`, `test`, `refactor`, `perf`, `style`.
+Types: `feat`, `fix`, `docs`, `chore`, `ci`, `test`, `refactor`, `perf`,
+`style`, `build`. A change that breaks the public API marks its type with
+`!` (`feat(checks)!: …`). Every commit has a body and a `Refs:` footer;
+tests come in their own commit, before the change they cover.
 
 ---
 
@@ -285,17 +356,29 @@ Types: `feat`, `fix`, `docs`, `chore`, `ci`, `test`, `refactor`, `perf`, `style`
 4. Open a merge request targeting `update/x.y.z` on GitLab with:
    - A clear title following the commit convention
    - A description explaining the motivation and approach
-   - A reference to the related issue (`Closes #xx`)
+   - A reference to the related issue (`Refs #xx`): issues are closed by
+     their own closing comment, not by the merge
+
+The template `.gitlab/merge_request_templates/Default.md` lists the
+checks expected.
 
 ---
 
 ## Design decisions
 
-Significant architectural choices are documented in the
-[DD issues on GitLab](https://gitlab.com/open-works/clade/-/issues?label_name=type%3A+decision)
-as numbered `DD-xxx` records.
-If your contribution involves an architectural choice, open a `type: decision`
-issue first and reference it in your merge request.
+Significant choices are recorded as
+[decision issues on GitLab](https://gitlab.com/open-works/clade/-/issues?label_name=type%3A+decision),
+numbered on one counter shared by four categories:
+
+- `DA-NNN` — architecture;
+- `DD-NNN` — design;
+- `DT-NNN` — technical;
+- `DQ-NNN` — quality.
+
+If your contribution involves such a choice, open a decision issue first,
+with the template of its category (`.gitlab/issue_templates/decision-*.md`),
+and reference it in your merge request. A decision is not edited once
+acted upon: corrections and follow-ups go in comments.
 
 ---
 

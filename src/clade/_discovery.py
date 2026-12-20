@@ -34,6 +34,7 @@ def iter_concrete_subclasses(cls: type[Model]) -> Iterator[type[Model]]:
     (dynamic models, test factories).
     """
     for sub in cls.__subclasses__():
+        # Without django-stubs, Model has no _meta (the metaclass sets it).
         if not sub._meta.abstract:  # type: ignore[reportAttributeAccessIssue]
             yield sub
         yield from iter_concrete_subclasses(sub)
@@ -50,6 +51,7 @@ def iter_installed_subclasses(cls: type[Model]) -> Iterator[type[Model]]:
     from django.apps import apps
 
     for model in iter_concrete_subclasses(cls):
+        # Without django-stubs, Model has no _meta (the metaclass sets it).
         meta = model._meta  # type: ignore[reportAttributeAccessIssue]
         if meta.apps is apps and not meta.proxy:
             yield model

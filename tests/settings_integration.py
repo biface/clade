@@ -30,7 +30,7 @@
 # Or with local overrides:
 #   DJANGO_SETTINGS_MODULE=tests.settings_integration_local tox -e integration
 #
-# Refs: DD-006 (#6), DD-011 (#32), DD-015
+# Refs: DQ-006 (#6), DQ-011 (#32), DT-015
 # =============================================================================
 
 import os

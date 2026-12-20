@@ -1,7 +1,7 @@
 # Minimal Django settings for the test suite.
 # Not for production use.
 #
-# Refs: DD-006 (test strategy), DD-009 (toolchain), DD-011 (test environments)
+# Refs: DQ-006 (test strategy), DQ-009 (toolchain), DQ-011 (test environments)
 #   https://gitlab.com/open-works/clade/-/issues/6
 #   https://gitlab.com/open-works/clade/-/issues/9
 #   https://gitlab.com/open-works/clade/-/issues/32

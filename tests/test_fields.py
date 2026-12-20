@@ -16,7 +16,7 @@
 #   - describe() includes vendor names.
 #   - vendors parameter is extensible beyond ("postgresql",).
 #
-# Refs: DD-003 (#3), DD-013 (#40), DD-015
+# Refs: DT-003 (#3), DD-013 (#40), DT-015
 # =============================================================================
 
 from unittest.mock import MagicMock, patch

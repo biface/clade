@@ -7,7 +7,7 @@ l'environnement de développement et soumettre des modifications.
 
 ## Prérequis
 
-- Python 3.10 ou supérieur
+- Python 3.11 ou supérieur
 - [uv](https://github.com/astral-sh/uv), qui gère l'environnement local et
   lance [tox](https://tox.wiki/) avec [tox-uv](https://github.com/tox-dev/tox-uv)
   par `uvx` : ni l'un ni l'autre n'est à installer
@@ -28,12 +28,12 @@ cd clade
 uv sync              # ou uv sync -p 3.14 pour choisir l'interpréteur
 ```
 
-`uv sync` crée `.venv` avec le projet et ses seules dépendances d'exécution.
-`[tool.uv] constraint-dependencies` dans `pyproject.toml` y maintient Django
-sur la version testée (5.2 LTS) ; la contrainte ne s'applique qu'à la
-résolution de uv, jamais au paquet publié. `uv.lock` reste local (ignoré par
-git). L'outillage — linters, vérification des types, tests, couverture,
-documentation — passe par tox, jamais par `.venv`.
+`uv sync` crée `.venv` avec le projet et Django seulement, dans sa dernière
+version, puisque le paquet ne fixe pas de borne supérieure. Il n'y a pas
+d'extra de développement : l'outillage — linters, vérification des types,
+tests, couverture, documentation — passe par tox, jamais par `.venv`, et
+chaque environnement tox installe ce dont il a besoin. `uv.lock` reste local
+(ignoré par git). Faire pointer l'interpréteur de l'IDE sur `.venv`.
 
 ---
 
@@ -52,27 +52,91 @@ d'installer tox-uv lui-même. Dans la suite de ce document, `tox` désigne
 de la même façon.
 
 ```bash
-tox -e pre-push     # chaîne complète : format + qualité + tests + couverture
-tox -e flake8       # flake8 — lint
-tox -e black-check  # black — vérification du format
-tox -e isort-check  # isort — vérification de l'ordre des imports
-tox -e basedpyright # basedpyright — vérification des types
-tox -e bandit       # bandit — analyse de sécurité
-tox -e py312        # pytest — une version Python : py310 à py314, un job CI chacune
-tox -e coverage     # pytest + rapport de couverture (install éditable)
+tox -e pre-push              # chaîne complète : format + qualité + tests + couverture
+tox -e flake8                # flake8 — lint
+tox -e black-check           # black — vérification du format
+tox -e isort-check           # isort — vérification de l'ordre des imports
+tox -e basedpyright          # basedpyright — strict, avec django-stubs
+tox -e basedpyright-nostubs  # basedpyright — standard, sans django-stubs
+tox -e bandit                # bandit — analyse de sécurité
+tox -e interrogate           # interrogate — couverture des docstrings, 100 %
+tox -e docs                  # construction Sphinx, avertissements bloquants
+tox -e py312                 # pytest — py311 à py314, sur Django 5.2 LTS
+tox -e py312-djlatest        # pytest — py312 à py314, sur la dernière version de Django
+tox -e coverage              # pytest + rapport de couverture (install éditable)
 ```
 
-Tous les environnements doivent passer avant d'ouvrir une merge request.
+`pre-push` enchaîne : black et isort, les deux contrôles basedpyright,
+flake8, les vérifications de format, bandit, interrogate, les tests dans
+chaque environnement de `.tox-config/versions.txt` (Django 5.2 LTS sous
+Python 3.11 à 3.14, la dernière version de Django sous Python 3.12 à 3.14),
+puis la couverture. Il doit passer avant d'ouvrir une merge request, ainsi
+que `tox -e integration` (voir [Tests d'intégration](#tests-dintégration)).
+
+### Ce que lance le pipeline
+
+Les minutes de calcul de GitLab sont comptées : le pipeline en fait moins
+sur un push vers une branche de travail que sur une merge request.
+
+- Chaque push et chaque merge request : `check:quality` (les deux contrôles
+  basedpyright, flake8, black, isort, bandit, interrogate, docs),
+  `test:py312` et `test:py314-djlatest`.
+- Merge requests, `main`, `staging/*` et tags de version : les sept jobs de
+  test ; la couverture sur `main`, sur les merge requests vers `main` et sur
+  les tags de version.
+- Tags de version : les jobs d'intégration (PostgreSQL, MariaDB), la
+  construction du paquet et sa publication.
+
+`pre-push` est la référence complète : le lancer en local plutôt que
+compter sur le pipeline pour trouver une erreur.
+
+### Vérification des types
+
+clade livre `py.typed` et est vérifié par basedpyright en deux contrôles,
+tous deux bloquants :
+
+- `basedpyright`, avec `django-stubs` : le contrôle de référence, en mode
+  strict sur `src/clade`, migrations exclues ;
+- `basedpyright-nostubs`, sans eux : mode standard, par
+  `.tox-config/pyright-nostubs.json`. Sans les stubs, Django n'est pas typé
+  et le mode strict signalerait chacun de ses usages ; le mode standard
+  attrape encore le code qui dépend d'un nom que seuls les stubs
+  connaissent.
+
+Les réglages sont dans `[tool.basedpyright]` de `pyproject.toml` ; le
+contrôle sans stubs ne surcharge que ce qu'il doit. Rien n'est relâché
+globalement. Une ligne impossible à typer reçoit l'une de deux formes
+d'ignore, chacune avec un commentaire qui dit pourquoi :
+
+- `# pyright: ignore[<règle>]` — une lacune de `django-stubs`, ou une règle
+  écartée sur une ligne, pour le contrôle avec les stubs ; elle est
+  signalée dès qu'elle ne sert plus (`reportUnnecessaryTypeIgnoreComment`) ;
+- `# type: ignore[<règle>]`, avec le nom de règle de pyright — Django lu
+  sans stubs, pour le contrôle sans eux seulement ; le contrôle avec les
+  stubs ignore ces commentaires.
+
+`tests/` n'est pas vérifié.
+
+### Docstrings
+
+`interrogate` exige une docstring sur chaque classe, fonction et méthode de
+`src/clade`, privées comprises : 100 %, migrations exclues. `__init__`, les
+méthodes spéciales, les fonctions imbriquées et les classes imbriquées
+(`Meta`) ne comptent pas. Les modules non plus : l'en-tête de chaque
+fichier du dépôt, tests compris, est un bloc de commentaires qui dit ce
+que fait le fichier et quelles décisions et issues il suit, pas une
+docstring de module. Les docstrings alimentent la référence de l'API et la
+page des rouages internes de la documentation.
 
 ### Le marqueur `scale`
 
 Les cas de comptage de requêtes à N = 1 000 (`tests/test_query_counts.py`) et
 les cas de grands lots de `tests/test_batching.py` portent le marqueur
 `scale`. Leur résultat ne dépend pas de la version de Python et ils durent
-plusieurs secondes : ils s'exécutent une fois par pipeline, dans `py312` et
-`coverage` ; `py310`, `py311`, `py313` et `py314` les désélectionnent. Pour
-les lancer en local : `tox -e py312`, ou seuls avec
-`pytest -m "scale and not integration"`.
+plusieurs secondes : ils s'exécutent une fois, dans `py312` et `coverage`,
+sur Django 5.2 LTS ; tous les autres environnements, ceux de la dernière
+version de Django compris, les désélectionnent. Pour les lancer en local :
+`tox -e py312`, ou seuls avec `pytest -m "scale and not integration"`.
 
 Marquer un nouveau test `scale` lorsque son résultat ne dépend pas de la
 version de Python et qu'il dure plus de quelques secondes.
@@ -99,7 +163,9 @@ ne doit pas croître avec N envoie le même nombre à N = 10 et N = 1 000.
 ## Tests d'intégration
 
 Les tests d'intégration s'exécutent contre une instance PostgreSQL réelle avec
-l'extension `ltree`. Ils ne tournent qu'en local jusqu'à la v1.0.0 (DD-011).
+l'extension `ltree`. Les lancer en local avant une merge request ; le
+pipeline les exécute sur les tags de version, sous PostgreSQL et MariaDB
+([DQ-011](https://gitlab.com/open-works/clade/-/work_items/32)).
 
 ### Configuration PostgreSQL
 
@@ -170,9 +236,10 @@ tox -e integration
 CLADE_DB_PASSWORD=votre_mot_de_passe tox -e integration-ci
 ```
 
-L'environnement `integration-ci` est utilisé par le pipeline schedulé GitLab
-à partir de la v1.0.0 (DD-011), avec `CLADE_DB_PASSWORD` déclarée comme variable
-masquée dans les paramètres du dépôt.
+L'environnement `integration-ci` est celui que lance le job
+`integrate:postgresql`, avec `CLADE_DB_PASSWORD` déclarée comme variable
+masquée dans les paramètres du dépôt. MariaDB n'est vérifié qu'en CI
+(`integrate:mariadb`, `tox -e integration-mariadb-ci`).
 
 ---
 
@@ -249,9 +316,11 @@ linéaire et polynomiale sur l'exposant de l'approximation a + b·N^k, qui met
 le coût fixe à part.
 
 En CI, le job `benchmark:mariadb` exécute la même suite sur MariaDB
-(`tox -e benchmark-mariadb-ci`) sur les tags de version et sur les pipelines
-planifiés dont la planification définit `CLADE_BENCHMARK=1`. Il ne bloque
-jamais un pipeline et conserve le rapport JSON comme artefact.
+(`tox -e benchmark-mariadb-ci`) uniquement sur les pipelines planifiés dont
+la planification définit `CLADE_BENCHMARK=1`, pas sur les tags de version :
+une exécution coûte des dizaines de minutes de calcul, et une publication est
+validée par les jobs d'intégration. Il ne bloque jamais un pipeline et
+conserve le rapport JSON comme artefact.
 
 ---
 
@@ -260,7 +329,7 @@ jamais un pipeline et conserve le rapport JSON comme artefact.
 Suivre la stratégie de branches du projet :
 
 ```
-feature/description-courte  →  update/x.y.z  →  staging  →  main
+feature/description-courte  →  update/x.y.z  →  staging/x.y.z  →  main
 ```
 
 Exemples de noms de branches :
@@ -277,12 +346,16 @@ Suivre le format [Conventional Commits](https://www.conventionalcommits.org/fr/)
 ```
 type(scope): description courte
 
-Corps optionnel expliquant le pourquoi, pas le quoi.
+Corps expliquant pourquoi, et ce que fait le changement.
 
 Refs: #42
 ```
 
-Types : `feat`, `fix`, `docs`, `chore`, `ci`, `test`, `refactor`, `perf`, `style`.
+Types : `feat`, `fix`, `docs`, `chore`, `ci`, `test`, `refactor`, `perf`,
+`style`, `build`. Un changement qui rompt l'API publique marque son type
+d'un `!` (`feat(checks)!: …`). Chaque commit a un corps et un pied `Refs:` ;
+les tests viennent dans leur propre commit, avant le changement qu'ils
+couvrent.
 
 ---
 
@@ -294,17 +367,30 @@ Types : `feat`, `fix`, `docs`, `chore`, `ci`, `test`, `refactor`, `perf`, `style
 4. Ouvrir une merge request ciblant `update/x.y.z` sur GitLab avec :
    - Un titre clair suivant la convention de commit
    - Une description expliquant la motivation et l'approche
-   - Une référence à l'issue concernée (`Closes #xx`)
+   - Une référence à l'issue concernée (`Refs #xx`) : les issues sont
+     fermées par leur propre commentaire de clôture, pas par la fusion
+
+Le modèle `.gitlab/merge_request_templates/Default.md` liste les
+vérifications attendues.
 
 ---
 
 ## Décisions de conception
 
-Les choix architecturaux significatifs sont documentés dans les
-[issues DD sur GitLab](https://gitlab.com/open-works/clade/-/issues?label_name=type%3A+decision)
-sous forme de fiches numérotées `DD-xxx`.
-Si votre contribution implique un choix architectural, ouvrez d'abord une issue
-`type: decision` et référencez-la dans votre merge request.
+Les choix significatifs sont consignés dans des
+[issues de décision sur GitLab](https://gitlab.com/open-works/clade/-/issues?label_name=type%3A+decision),
+numérotées sur un compteur commun à quatre catégories :
+
+- `DA-NNN` — architecture ;
+- `DD-NNN` — conception ;
+- `DT-NNN` — technique ;
+- `DQ-NNN` — qualité.
+
+Si votre contribution implique un tel choix, ouvrez d'abord une issue de
+décision avec le modèle de sa catégorie
+(`.gitlab/issue_templates/decision-*.md`), et référencez-la dans votre
+merge request. Une décision n'est plus modifiée une fois mise en œuvre :
+corrections et suites passent par des commentaires.
 
 ---
 

@@ -5,24 +5,24 @@
 # par .tox-config/scripts/test.sh.
 #
 # Format :
-# - Une version par ligne (ex: py310, py311)
+# - Une version par ligne (ex: py311, py312-djlatest)
 # - Les lignes vides et commençant par # sont ignorées
 #
-# Matrice active (v0.8.0) : Django 5.2 LTS × Python 3.10–3.14 (3.14 : Django ≥ 5.2.8)
-# Transition (v0.9.0) : ajouter py312-djlatest, py313-djlatest
-# Stable (v1.0.0) : ajouter py314-djlatest
+# Matrice active (v0.9.0, DQ-022, #136) :
+#   Django 5.2 LTS            × Python 3.11–3.14 (3.14 : Django ≥ 5.2.8)
+#   Dernière version Django   × Python 3.12–3.14 (djlatest)
 #
 # Modification : éditer ce fichier uniquement — pas besoin de toucher tox.
 # ================================================
 
 
-py310
+# Django 5.2 LTS
 py311
 py312
 py313
 py314
 
-# Django 6.0+ — activé à v0.9.0
-# py312-djlatest
-# py313-djlatest
-# py314-djlatest
+# Dernière version de Django (depuis v0.9.0)
+py312-djlatest
+py313-djlatest
+py314-djlatest

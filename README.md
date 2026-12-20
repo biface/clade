@@ -5,22 +5,33 @@
 
 [![pipeline status](https://gitlab.com/open-works/clade/badges/main/pipeline.svg)](https://gitlab.com/open-works/clade/-/pipelines)
 [![coverage](https://codecov.io/gl/open-works/clade/branch/main/graph/badge.svg)](https://codecov.io/gl/open-works/clade)
+[![documentation](https://readthedocs.org/projects/clade/badge/?version=latest)](https://clade.readthedocs.io/en/latest/)
 [![PyPI](https://img.shields.io/pypi/v/django-clade)](https://pypi.org/project/django-clade/)
+[![Python](https://img.shields.io/pypi/pyversions/django-clade)](https://pypi.org/project/django-clade/)
+[![Django](https://img.shields.io/pypi/frameworkversions/django/django-clade)](https://pypi.org/project/django-clade/)
+[![typed](https://img.shields.io/badge/typing-typed-blue)](https://clade.readthedocs.io/en/latest/reference/api.html#typing)
+[![Published on Django Packages](https://img.shields.io/badge/Published%20on-Django%20Packages-0c3c26)](https://djangopackages.org/packages/p/clade/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE.txt)
+
+**Documentation:** <https://clade.readthedocs.io/en/latest/>
 
 ---
 
 ## Status
 
-**Beta** — `v0.8.0` published. API not yet stable.
+**Beta** — `v0.9.0` published. The public API is defined
+([DA-021](https://gitlab.com/open-works/clade/-/work_items/133)); the deprecation policy
+([DQ-022](https://gitlab.com/open-works/clade/-/work_items/134)) applies from `v0.10.0`,
+the first stable release.
 
 | Version | Status | Content                                                                                            |
 |---|---|----------------------------------------------------------------------------------------------------|
 | `v0.4.0` | ✅ Published | Extended kinship (pibling, nibling, cousin — symmetric degree)                                     |
 | `v0.5.0` | ✅ Published | Affinity model & storage decision ([DD-005](https://gitlab.com/open-works/clade/-/work_items/5))   |
 | `v0.6.0` | ✅ Published | Affinity transitivity & consistency ([DD-018](https://gitlab.com/open-works/clade/-/work_items/88)) |
-| `v0.7.0` | ✅ Published | MariaDB backend verified in CI ([DD-019](https://gitlab.com/open-works/clade/-/work_items/100))    |
-| `v0.8.0` | ✅ Current | Performance & scale ([DD-020](https://gitlab.com/open-works/clade/-/work_items/107))                 |
+| `v0.7.0` | ✅ Published | MariaDB backend verified in CI ([DT-019](https://gitlab.com/open-works/clade/-/work_items/100))    |
+| `v0.8.0` | ✅ Published | Performance & scale ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))               |
+| `v0.9.0` | ✅ Current | API review & freeze ([DA-021](https://gitlab.com/open-works/clade/-/work_items/133), [DQ-022](https://gitlab.com/open-works/clade/-/work_items/134)) |
 
 See the [milestones](https://gitlab.com/open-works/clade/-/milestones) and
 [open issues](https://gitlab.com/open-works/clade/-/issues) on GitLab for the
@@ -271,8 +282,11 @@ the cost of Affinity groups, and the upgrade notes for 0.8.0.
 
 ## Requirements
 
-- Python 3.10+
-- Django 5.2+
+- Python 3.11+
+- Django 5.2 LTS or later; the latest feature release is tested too
+
+The [support table](https://clade.readthedocs.io/en/latest/reference/compatibility.html) gives the end
+dates and what "supported" and "tested" mean, with the deprecation policy.
 
 ---
 

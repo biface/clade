@@ -18,7 +18,7 @@
 #     │   └── 3
 #     └── 5
 #
-# Refs: DD-013 (#40), DD-015 (#51), DD-020 (#107), #110, #116, #125
+# Refs: DD-013 (#40), DT-015 (#51), DT-020 (#107), #110, #116, #125
 # =============================================================================
 
 import pytest
@@ -34,7 +34,7 @@ requires_sqlite = pytest.mark.skipif(
 )
 requires_mysql_family = pytest.mark.skipif(
     connection.vendor != "mysql",
-    reason="MariaDB-specific check — runs only in the CI-only MariaDB job (DD-019)",
+    reason="MariaDB-specific check — runs only in the CI-only MariaDB job (DT-019)",
 )
 
 

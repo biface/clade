@@ -14,9 +14,9 @@
 #
 # Run with:
 #   tox -e integration              (local — PostgreSQL)
-#   tox -e integration-mariadb-ci   (CI only — MariaDB, DD-019)
+#   tox -e integration-mariadb-ci   (CI only — MariaDB, DT-019)
 #
-# Refs: DD-015 (#51), DD-019 (#100), DD-020 (#107), #116
+# Refs: DT-015 (#51), DT-019 (#100), DT-020 (#107), #116
 # =============================================================================
 
 import pytest
@@ -28,7 +28,7 @@ from tests.lineage.models import RenamedPathNode, ShortPathNode
 
 requires_mysql_family = pytest.mark.skipif(
     connection.vendor != "mysql",
-    reason="MariaDB-specific check — runs only in the CI-only MariaDB job (DD-019)",
+    reason="MariaDB-specific check — runs only in the CI-only MariaDB job (DT-019)",
 )
 requires_sqlite = pytest.mark.skipif(
     connection.vendor != "sqlite", reason="SQLite case of the AlterField check"

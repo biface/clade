@@ -14,7 +14,7 @@
 # (rebuild_paths(), rebuild_affinities()) restores whatever the fixture
 # leaves inconsistent.
 #
-# Refs: DD-005 (#5), DD-013 (#40), DD-020 (#107), #122
+# Refs: DD-005 (#5), DD-013 (#40), DT-020 (#107), #122
 # =============================================================================
 
 import json

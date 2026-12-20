@@ -14,7 +14,7 @@
 #                  removed), ADOPT deletion through descent(), ordering on
 #                  the renamed field.
 #
-# Refs: DD-020 (#107), #116
+# Refs: DT-020 (#107), #116
 # =============================================================================
 
 from django.db import models

@@ -4,7 +4,7 @@
 #
 # Validate: curl -X POST --data-binary @.codecov.yml https://codecov.io/validate
 #
-# Refs: DD-006 (test strategy), DD-009 (toolchain)
+# Refs: DQ-006 (test strategy), DQ-009 (toolchain)
 # GitLab: #6, #9
 # =============================================================================
 
@@ -17,7 +17,7 @@ coverage:
   status:
     project:
       default:
-        target: 80%          # minimum acceptable project coverage (DD-006)
+        target: 80%          # minimum acceptable project coverage (DQ-006)
         threshold: 1%        # allow 1% drop before reporting a failure
     patch:
       default:
@@ -25,7 +25,8 @@ coverage:
         threshold: 1%
 
 # -----------------------------------------------------------------------------
-# Components — coverage by conceptual area (DD-001 to DD-005)
+# Components — coverage by conceptual area (DD-001, DD-002, DT-003,
+# DD-004, DD-005)
 #
 # Paths reflect the real flat src/clade/ layout (no subpackages) — this
 # repo has always been flat; the original component paths below assumed
@@ -48,7 +49,7 @@ component_management:
   individual_components:
 
     - component_id: node_tree
-      name: "Node Tree"          # DD-001, DD-012–DD-015 — CladeNode, path, deletion
+      name: "Node Tree"          # DD-001, DA-012, DD-013, DD-014, DT-015 — CladeNode, path, deletion
       paths:
         - "src/clade/models.py"
         - "src/clade/deletion.py"
@@ -60,7 +61,7 @@ component_management:
         - "src/clade/managers.py"
 
     - component_id: backends
-      name: "Backends"           # DD-003, DD-015 — ltree + fallback dispatch
+      name: "Backends"           # DT-003, DT-015 — ltree + fallback dispatch
       paths:
         - "src/clade/fields.py"
 

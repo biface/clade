@@ -7,7 +7,7 @@
 # apps). Affinity is the first concrete model owned by clade itself.
 #
 # Identical DDL on every backend: Affinity uses only ContentType FKs and
-# CharFields — no LtreeField/ConditionalAlterField involved (DD-015's
+# CharFields — no LtreeField/ConditionalAlterField involved (DT-015's
 # conditional-DDL pattern does not apply here).
 # =============================================================================
 

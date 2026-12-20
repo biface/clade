@@ -1,5 +1,5 @@
 # =============================================================================
-# clade/rebuild.py — Rebuild and audit tools (DD-020, #122).
+# clade/rebuild.py — Rebuild and audit tools (DT-020, #122).
 #
 # rebuild_paths(model, *, batch_size=None, check=False)
 #     Recomputes every path of a CladeNode model from the parent foreign
@@ -36,7 +36,7 @@
 # rebuild_affinities() reads each channel once, runs two queries per rule
 # (its source values and its join), then deletes and inserts in batches.
 #
-# Refs: DD-005 (#5), DD-013 (#40), DD-018 (#88), DD-020 (#107), #116, #121,
+# Refs: DD-005 (#5), DD-013 (#40), DD-018 (#88), DT-020 (#107), #116, #121,
 #       #126, #128, #129
 # =============================================================================
 
@@ -53,24 +53,39 @@ from django.db.models import F
 
 from clade import affinity
 from clade._batching import in_chunks, update_batch_size
+from clade.affinity import Affinity, AffinityRule
+
+# The rebuild redoes what the signal handlers of clade.affinity and
+# clade.signals do (#122): it shares their private helpers, kept private
+# to those modules for everyone else. isort would put each name on its
+# own import line because of the comments.
+# isort: off
 from clade.affinity import (
-    Affinity,
-    AffinityRule,
-    _affinity_value,
-    _bulk_create_affinities,
-    _consented_pivot_content_type_ids,
-    _default_manager,
-    _derived_rows,
-    _group_difference,
-    _is_symmetric_self_rule,
-    _rule_field,
-    _target_of,
+    _affinity_value,  # pyright: ignore[reportPrivateUsage]
+    _bulk_create_affinities,  # pyright: ignore[reportPrivateUsage]
+    _consented_pivot_content_type_ids,  # pyright: ignore[reportPrivateUsage]
+    _default_manager,  # pyright: ignore[reportPrivateUsage]
+    _derived_rows,  # pyright: ignore[reportPrivateUsage]
+    _group_difference,  # pyright: ignore[reportPrivateUsage]
+    _is_symmetric_self_rule,  # pyright: ignore[reportPrivateUsage]
+    _rule_field,  # pyright: ignore[reportPrivateUsage]
+    _target_of,  # pyright: ignore[reportPrivateUsage]
 )
+
+# isort: on
 from clade.fields import PathLengthError, get_path_field
-from clade.signals import _join
+from clade.signals import _join  # pyright: ignore[reportPrivateUsage]
 
 if TYPE_CHECKING:
     from django.db.models import Field, Model
+
+__all__ = [
+    "rebuild_paths",
+    "rebuild_affinities",
+    "PathReport",
+    "ChannelReport",
+    "AffinityReport",
+]
 
 # Keys named in an error message, at most.
 _SAMPLE = 10
@@ -119,6 +134,7 @@ class PathReport:
 
 
 def _keys(keys: tuple[Any, ...]) -> str:
+    """The first keys of *keys*, comma-separated, for an error message."""
     shown = ", ".join(str(key) for key in keys[:_SAMPLE])
     return shown + (", ..." if len(keys) > _SAMPLE else "")
 
@@ -149,11 +165,13 @@ def rebuild_paths(
             ``max_length``; nothing is written.
     """
     path_field = get_path_field(model)
-    name: str = path_field.name  # type: ignore[assignment]
+    # Without django-stubs, Field.name reads as str | None.
+    name: str = path_field.name  # type: ignore[reportAssignmentType]
+    # Without django-stubs, Model has no _meta (the metaclass sets it).
     meta = model._meta  # type: ignore[reportAttributeAccessIssue]
     parent_attname = cast("Field", meta.get_field("parent")).attname
     using = router.db_for_write(model)
-    base = model._base_manager  # type: ignore[reportAttributeAccessIssue]
+    base = model._base_manager
     manager = base.db_manager(using)
 
     # One read: a single statement sees one state. Errors are raised before
@@ -274,7 +292,9 @@ class AffinityReport:
         pruned: Orphan rows deleted (``prune=True`` only).
     """
 
-    channels: Mapping[str, ChannelReport] = field(default_factory=dict)
+    channels: Mapping[str, ChannelReport] = field(
+        default_factory=dict[str, ChannelReport]
+    )
     pruned: int = 0
 
     @property
@@ -288,6 +308,7 @@ _Declared = tuple[type["Model"], AffinityRule, type["Model"]]
 
 
 def _content_type_id(model: type[Model]) -> int:
+    """Primary key of *model*'s ``ContentType`` (cached by Django)."""
     return ContentType.objects.get_for_model(model).pk
 
 
@@ -295,7 +316,8 @@ def _declared_rules() -> dict[str, list[_Declared]]:
     """Every rule of the registry, by channel."""
     by_channel: dict[str, list[_Declared]] = {}
     # Read through the module: register_affinity_signals() rebinds it.
-    for source, rules in affinity._source_registry.items():
+    registry = affinity._source_registry  # pyright: ignore[reportPrivateUsage]
+    for source, rules in registry.items():
         for rule in rules:
             by_channel.setdefault(rule.channel, []).append(
                 (source, rule, _target_of(rule))
@@ -348,7 +370,7 @@ def _expected_rows(
 
     field_ = _rule_field(source, rule.local_field)
     texts: dict[Any, str] = {}
-    values = {}
+    values: dict[Any, str] = {}
     for key, raw in sources:
         if raw not in texts:
             texts[raw] = _affinity_value(field_, raw)
@@ -415,12 +437,14 @@ def _plan_channel(
     }
 
     # Direct rows: what stays, what goes.
-    kept: list[tuple] = []
+    # (pk, content type a, object a, content type b, object b, value); a
+    # direct row still to insert has no pk.
+    kept: list[tuple[Any, int, int, int, int, str]] = []
     found: dict[tuple[int, int], set[tuple[Any, Any, str]]] = {
         key: set() for key in expected
     }
     direct_stale = orphans = 0
-    derived: list[tuple] = []
+    derived: list[tuple[Any, int, int, int, int, str]] = []
     for pk, ct_a, obj_a, ct_b, obj_b, value, is_derived in stored:
         key = (ct_a, ct_b)
         if is_derived:
@@ -471,7 +495,7 @@ def _plan_channel(
     derived_missing = derived_stale = 0
     if declared_keys:
         pivots = _consented_pivot_content_type_ids(channel)
-        groups: dict[str, list[tuple]] = {}
+        groups: dict[str, list[tuple[Any, int, int, int, int, bool]]] = {}
         for pk, ct_a, obj_a, ct_b, obj_b, value in kept:
             groups.setdefault(value, []).append((pk, ct_a, obj_a, ct_b, obj_b, False))
         for pk, ct_a, obj_a, ct_b, obj_b, value in derived:
@@ -537,6 +561,7 @@ def rebuild_affinities(
         source, _, target = entry
         return selected is None or source in selected or target in selected
 
+    channels: set[str]
     if selected is None:
         channels = set(by_channel) | set(
             Affinity.objects.using(using)

@@ -26,17 +26,26 @@
 #     class Department(CladeNode):
 #         parent = descent(on_delete=ADOPT)
 #
-# Refs: DD-014 (#41), DD-020 (#107), #43, #108, #114, #116, #128
+# Refs: DD-014 (#41), DT-020 (#107), #43, #108, #114, #116, #128, #135
 # =============================================================================
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary, ref
 
 from django.db.models import F
 
 from clade._batching import in_chunks
 from clade.fields import ReplacePathPrefix, get_path_field
+
+if TYPE_CHECKING:
+    from django.db.models import ForeignKey, Model, QuerySet
+    from django.db.models.deletion import Collector
+
+# The module is internal, apart from ADOPT (DA-021).
+__all__ = ["ADOPT"]
 
 # Instance attribute through which each deleted node carries the rewrite plan
 # of its deletion: post_delete receives the instances, not the Collector.
@@ -59,35 +68,43 @@ class _RewritePlan:
     even if one of them is reused in a later deletion.
     """
 
-    def __init__(self, collector, model) -> None:
+    def __init__(self, collector: Collector, model: type[Model]) -> None:
         self.collector = ref(collector)
         self.model = model
-        self.using = collector.using
-        self.prefixes: dict = {}
+        self.using: str = collector.using
+        # pk of a deleted node -> (its stored path, its parent's path).
+        self.prefixes: dict[Any, tuple[str, str]] = {}
         # target -> parents whose children went to Django as a QuerySet,
         # or None once they no longer fit one IN list.
-        self.adopted_by: dict = {}
+        self.adopted_by: dict[Any, list[Any] | None] = {}
         self.done = False
 
-    def record(self, pk, path: str) -> None:
+    def record(self, pk: Any, path: str) -> None:
         """Rewrite the descendants of the deleted node *pk*, stored at *path*."""
         self.prefixes[pk] = (path, path.rpartition(".")[0])
 
-    def children_for(self, field, target, parents: list, children: list):
+    def children_for(
+        self,
+        field: ForeignKey,
+        target: Any,
+        parents: list[Any],
+        children: list[Model],
+    ) -> QuerySet[Model] | list[Model]:
         """What Django's field update gets to send *children* to *target*.
 
         Django merges every ``QuerySet`` for one target into a single
         ``UPDATE`` with ``OR``, and sends a list of instances in chunks of
         ``GET_ITERATOR_CHUNK_SIZE`` keys. So: a ``QuerySet`` selecting the
         children by parent while all the parents sent to *target* in this
-        deletion fit one ``IN`` list (``in_chunks()``, #128); the list of
-        children past that, where Django's own chunks keep each statement
-        within the backend's limits.
+        deletion fit one ``IN`` list (``in_chunks()``, #128), with room for
+        the ``SET`` value of that ``UPDATE`` (#135); the list of children
+        past that, where Django's own chunks keep each statement within
+        the backend's limits.
         """
         sent = self.adopted_by.get(target, [])
         if sent is not None:
             merged = sent + parents
-            if len(list(in_chunks(merged, self.using))) <= 1:
+            if len(list(in_chunks(merged, self.using, reserved=1))) <= 1:
                 self.adopted_by[target] = merged
                 return self.model._default_manager.using(self.using).filter(
                     **{f"{field.attname}__in": parents}
@@ -104,7 +121,9 @@ class _RewritePlan:
         if self.done or self.collector() is None:
             return
         self.done = True
-        name: str = get_path_field(self.model).name  # type: ignore[assignment]
+        # Without django-stubs, Field.name reads as str | None.
+        path_field = get_path_field(self.model)
+        name: str = path_field.name  # type: ignore[reportAssignmentType]
         manager = self.model._default_manager.db_manager(self.using)
         for old, new in sorted(
             self.prefixes.values(), key=lambda p: (-p[0].count("."), p[0])
@@ -116,17 +135,21 @@ class _RewritePlan:
 
 # One plan per deletion and per model: a Collector may delete nodes of
 # several CladeNode models. Extended by every ADOPT call of the deletion.
-_plans: WeakKeyDictionary = WeakKeyDictionary()
+_plans: WeakKeyDictionary[Collector, dict[type[Model], _RewritePlan]] = (
+    WeakKeyDictionary()
+)
 
 
-def _plan_for(collector, model) -> _RewritePlan:
+def _plan_for(collector: Collector, model: type[Model]) -> _RewritePlan:
+    """Return the rewrite plan of *model* in *collector*'s deletion,
+    created on first use."""
     by_model = _plans.setdefault(collector, {})
     if model not in by_model:
         by_model[model] = _RewritePlan(collector, model)
     return by_model[model]
 
 
-def run_adopt_plan(instance) -> None:
+def run_adopt_plan(instance: Model) -> None:
     """Run the rewrite plan *instance* carries, if any (``post_delete``).
 
     The first deleted node of the deletion runs it; the others find it
@@ -134,7 +157,7 @@ def run_adopt_plan(instance) -> None:
     deleted node had children) nothing is rewritten, nor with the plan of
     an earlier deletion that failed.
     """
-    plan = instance.__dict__.pop(_PLAN, None)
+    plan: _RewritePlan | None = vars(instance).pop(_PLAN, None)
     if plan is not None:
         plan.run()
 
@@ -150,7 +173,13 @@ class _AdoptCallable:
     this class directly.
     """
 
-    def __call__(self, collector, field, sub_objs, using) -> None:
+    def __call__(
+        self,
+        collector: Collector,
+        field: ForeignKey,
+        sub_objs: Sequence[Model] | QuerySet[Model],
+        using: str,
+    ) -> None:
         """Send each child in ``sub_objs`` to its nearest surviving ancestor.
 
         Django's ``Collector`` gathers the children of a whole deleted
@@ -180,7 +209,10 @@ class _AdoptCallable:
         if not sub_objs:
             return
 
-        model = field.related_model
+        # Without django-stubs, related_model reads as a cached_property and
+        # attname as str | None.
+        model: type[Model] = field.related_model  # type: ignore[reportAssignmentType]
+        attname: str = field.attname  # type: ignore[reportAssignmentType]
         doomed_objs = [
             obj
             for collected_model, objs in collector.data.items()
@@ -189,23 +221,23 @@ class _AdoptCallable:
         ]
         doomed = {obj.pk for obj in doomed_objs}
         path_name = get_path_field(model).name
-        parent_of: dict = {}
-        path_of: dict = {}
+        parent_of: dict[Any, Any] = {}
+        path_of: dict[Any, str] = {}
         for chunk in in_chunks(list(doomed), using):
             for pk, parent_pk, path in (
                 model._default_manager.using(using)
                 .filter(pk__in=chunk)
-                .values_list("pk", field.attname, path_name)
+                .values_list("pk", attname, path_name)
             ):
                 parent_of[pk] = parent_pk
                 path_of[pk] = path
 
         plan = _plan_for(collector, model)
-        groups: dict = {}
+        groups: dict[Any, list[Model]] = {}
         for obj in sub_objs:
-            groups.setdefault(getattr(obj, field.attname), []).append(obj)
+            groups.setdefault(getattr(obj, attname), []).append(obj)
 
-        by_target: dict = {}
+        by_target: dict[Any, tuple[list[Any], list[Model]]] = {}
         for parent_pk, children in groups.items():
             survives = any(child.pk not in doomed for child in children)
             target = parent_pk
@@ -223,9 +255,9 @@ class _AdoptCallable:
             )
 
         for obj in doomed_objs:
-            obj.__dict__[_PLAN] = plan
+            vars(obj)[_PLAN] = plan
 
-    def deconstruct(self):
+    def deconstruct(self) -> tuple[str, list[Any], dict[str, Any]]:
         """Return the dotted import path for Django migration serialisation."""
         return ("clade.deletion.ADOPT", [], {})
 

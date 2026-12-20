@@ -1,6 +1,6 @@
 # =============================================================================
 # clade/migrations/0004_affinity_channel_value_idx.py — Index on
-# (channel, value) for the closure groups (DD-020, #118).
+# (channel, value) for the closure groups (DT-020, #118).
 #
 # The closure (DD-018) reads, wipes and lists the rows of one
 # (channel, value) group at a time. The side indexes of 0001 start with a
@@ -14,7 +14,7 @@
 #
 # Reverse: the index is dropped.
 #
-# Refs: DD-005 (#5), DD-018 (#88), DD-020 (#107), #118
+# Refs: DD-005 (#5), DD-018 (#88), DT-020 (#107), #118
 # =============================================================================
 
 from django.db import migrations, models
