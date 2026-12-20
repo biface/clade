@@ -73,6 +73,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pip install django-clade[dev]` no longer exists; install
   `django-clade`.
 - End of Python 3.11 support announced for October 2027.
+- Known limitation on MariaDB and MySQL: under `RESTRICT`, deleting a node
+  with its whole subtree in one `QuerySet.delete()` raises
+  `IntegrityError`, where SQLite and PostgreSQL accept it. Delete the
+  subtree from the leaves up, one level per call; see the tree guide.
 
 References:
 * [DD-005](https://gitlab.com/open-works/clade/-/work_items/5)
