@@ -20,7 +20,10 @@
 
 ## Statut
 
-**Bêta** — `v0.8.0` publié. L'API n'est pas encore stable.
+**Bêta** — `v0.9.0` publié. L'API publique est définie
+([DA-021](https://gitlab.com/open-works/clade/-/work_items/133)) ; la politique de
+dépréciation ([DQ-022](https://gitlab.com/open-works/clade/-/work_items/134)) s'applique
+à partir de `v0.10.0`, première version stable.
 
 | Version | Statut | Contenu                                                                                                 |
 |---|---|---------------------------------------------------------------------------------------------------------|
@@ -28,7 +31,8 @@
 | `v0.5.0` | ✅ Publiée | Modèle Affinité & décision de stockage ([DD-005](https://gitlab.com/open-works/clade/-/work_items/5))   |
 | `v0.6.0` | ✅ Publiée | Transitivité et cohérence de l'Affinité ([DD-018](https://gitlab.com/open-works/clade/-/work_items/88)) |
 | `v0.7.0` | ✅ Publiée | Backend MariaDB vérifié en CI ([DT-019](https://gitlab.com/open-works/clade/-/work_items/100))          |
-| `v0.8.0` | ✅ Actuelle | Performance et passage à l'échelle ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))    |
+| `v0.8.0` | ✅ Publiée | Performance et passage à l'échelle ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))     |
+| `v0.9.0` | ✅ Actuelle | Revue et gel de l'API ([DA-021](https://gitlab.com/open-works/clade/-/work_items/133), [DQ-022](https://gitlab.com/open-works/clade/-/work_items/134)) |
 
 Voir les [jalons](https://gitlab.com/open-works/clade/-/milestones) et les
 [issues](https://gitlab.com/open-works/clade/-/issues) sur GitLab pour la

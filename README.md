@@ -19,7 +19,10 @@
 
 ## Status
 
-**Beta** — `v0.8.0` published. API not yet stable.
+**Beta** — `v0.9.0` published. The public API is defined
+([DA-021](https://gitlab.com/open-works/clade/-/work_items/133)); the deprecation policy
+([DQ-022](https://gitlab.com/open-works/clade/-/work_items/134)) applies from `v0.10.0`,
+the first stable release.
 
 | Version | Status | Content                                                                                            |
 |---|---|----------------------------------------------------------------------------------------------------|
@@ -27,7 +30,8 @@
 | `v0.5.0` | ✅ Published | Affinity model & storage decision ([DD-005](https://gitlab.com/open-works/clade/-/work_items/5))   |
 | `v0.6.0` | ✅ Published | Affinity transitivity & consistency ([DD-018](https://gitlab.com/open-works/clade/-/work_items/88)) |
 | `v0.7.0` | ✅ Published | MariaDB backend verified in CI ([DT-019](https://gitlab.com/open-works/clade/-/work_items/100))    |
-| `v0.8.0` | ✅ Current | Performance & scale ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))                 |
+| `v0.8.0` | ✅ Published | Performance & scale ([DT-020](https://gitlab.com/open-works/clade/-/work_items/107))               |
+| `v0.9.0` | ✅ Current | API review & freeze ([DA-021](https://gitlab.com/open-works/clade/-/work_items/133), [DQ-022](https://gitlab.com/open-works/clade/-/work_items/134)) |
 
 See the [milestones](https://gitlab.com/open-works/clade/-/milestones) and
 [open issues](https://gitlab.com/open-works/clade/-/issues) on GitLab for the
