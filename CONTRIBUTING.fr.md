@@ -316,9 +316,11 @@ linéaire et polynomiale sur l'exposant de l'approximation a + b·N^k, qui met
 le coût fixe à part.
 
 En CI, le job `benchmark:mariadb` exécute la même suite sur MariaDB
-(`tox -e benchmark-mariadb-ci`) sur les tags de version et sur les pipelines
-planifiés dont la planification définit `CLADE_BENCHMARK=1`. Il ne bloque
-jamais un pipeline et conserve le rapport JSON comme artefact.
+(`tox -e benchmark-mariadb-ci`) uniquement sur les pipelines planifiés dont
+la planification définit `CLADE_BENCHMARK=1`, pas sur les tags de version :
+une exécution coûte des dizaines de minutes de calcul, et une publication est
+validée par les jobs d'intégration. Il ne bloque jamais un pipeline et
+conserve le rapport JSON comme artefact.
 
 ---
 
