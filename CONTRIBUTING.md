@@ -307,9 +307,10 @@ growth over the whole range; linear and polynomial on the exponent of the
 approximation a + b·N^k, which sets the fixed cost apart.
 
 In CI, the job `benchmark:mariadb` runs the same suite on MariaDB
-(`tox -e benchmark-mariadb-ci`) on version tags and on scheduled pipelines
-whose schedule sets `CLADE_BENCHMARK=1`. It never blocks a pipeline and keeps
-the JSON report as an artifact.
+(`tox -e benchmark-mariadb-ci`) only on the scheduled pipelines whose
+schedule sets `CLADE_BENCHMARK=1`, not on version tags: a run costs tens of
+compute minutes, and a release is validated by the integration jobs. It
+never blocks a pipeline and keeps the JSON report as an artifact.
 
 ---
 

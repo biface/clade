@@ -18,6 +18,9 @@
 #     unchanged; an accepted one leaves no surviving descendant, so the
 #     paths of the remaining nodes stay as they were, and the path
 #     maintenance reads nothing after the DELETE.
+#   - RESTRICT on MariaDB (#152): the whole subtree in one QuerySet.delete()
+#     fails there (strict xfail, fix tracked in #153); deleting from the
+#     leaves up, one level per call, works on every engine.
 #
 # The multi-parent, path-rewrite, PROTECT and RESTRICT cases also run on
 # PostgreSQL and MariaDB, through subclasses marked ``integration`` (#114,
@@ -31,13 +34,13 @@
 #     │   └── E
 #     └── C
 #
-# Refs: DD-014 (#41), #43, #44, #49, #108, #114, #139
+# Refs: DD-014 (#41), #43, #44, #49, #108, #114, #139, #152, #153
 # =============================================================================
 
 import gc
 
 import pytest
-from django.db import DEFAULT_DB_ALIAS, connection, transaction
+from django.db import DEFAULT_DB_ALIAS, IntegrityError, connection, transaction
 from django.db.models import ProtectedError, RestrictedError
 from django.db.models.deletion import Collector
 from django.db.models.signals import pre_delete
@@ -491,11 +494,27 @@ class TestGuardedDelete:
         assert _stored(model) == before
         connection.check_constraints()
 
-    def test_whole_subtree(self, guarded_tree):
+    def test_whole_subtree(self, guarded_tree, request):
         """B with all its descendants in one QuerySet.delete(): PROTECT
         still refuses (D, E and G are protected by B's deletion), RESTRICT
-        accepts, as every restricted child is deleted too."""
+        accepts, as every restricted child is deleted too.
+
+        Not on MariaDB under RESTRICT (#152): the engine checks the foreign
+        key row by row, in key order, and Django sends the four rows in one
+        DELETE without clearing ``parent`` first, as its CASCADE does on
+        engines that cannot defer constraints. Strict, so that the fix of
+        #153 turns this case back into a pass.
+        """
         model, nodes = guarded_tree
+        if model is RestrictNode and connection.vendor == "mysql":
+            request.applymarker(
+                pytest.mark.xfail(
+                    raises=IntegrityError,
+                    strict=True,
+                    reason="#152: MariaDB checks the self-referencing key "
+                    "row by row; fix tracked in #153",
+                )
+            )
         before = _stored(model)
         subtree = [nodes[name].pk for name in ("B", "D", "E", "G")]
 
@@ -506,6 +525,20 @@ class TestGuardedDelete:
             return
 
         model.objects.filter(pk__in=subtree).delete()
+
+        assert _stored(model) == {name: before[name] for name in ("A", "C")}
+        connection.check_constraints()
+
+    def test_subtree_from_the_leaves_up(self, guarded_tree):
+        """The workaround documented for MariaDB (#152): B's subtree
+        deleted one level per call, from the leaves up. No call deletes a
+        node whose children are still stored, so PROTECT and RESTRICT
+        accept every call, on every engine."""
+        model, nodes = guarded_tree
+        before = _stored(model)
+
+        for level in (("G",), ("D", "E"), ("B",)):
+            model.objects.filter(pk__in=[nodes[name].pk for name in level]).delete()
 
         assert _stored(model) == {name: before[name] for name in ("A", "C")}
         connection.check_constraints()

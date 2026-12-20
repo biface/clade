@@ -307,6 +307,17 @@ accepts four `on_delete` values, so you choose per model:
   children would survive it (`RestrictedError`); deleting the node with
   its whole subtree, in one `QuerySet.delete()`, is accepted.
 
+```{note}
+On MariaDB and MySQL, `RESTRICT` refuses that last case with an
+`IntegrityError`. These engines check a foreign key as each row is deleted,
+not at the end of the statement
+([MySQL documentation](https://dev.mysql.com/doc/en/ansi-diff-foreign-keys.html)),
+and Django deletes the subtree's rows in one `DELETE` without clearing
+their `parent` first, as its `CASCADE` does on such engines. Delete the
+subtree from the leaves up, one level per `delete()`, or declare `CASCADE`
+on models whose subtrees are deleted whole.
+```
+
 None of the four leaves a path to recompute row by row. Any other value
 (`SET_NULL`, `SET_DEFAULT`, `SET(...)`, `DO_NOTHING`, and the `DB_*`
 options of Django 6.1, which run in the database without the signals Clade
